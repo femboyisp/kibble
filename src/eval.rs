@@ -205,6 +205,125 @@ pub fn heuristic_score(p: &VoiceProfile, r: &RefProfile) -> f64 {
 }
 
 use crate::config::{GenerateConfig, JudgeConfig};
+use crate::config::load_config;
+use crate::net::{build_client, resolve_proxy};
+
+pub struct EvalSummary {
+    pub mean_blended: f64,
+    pub n_total: usize,
+    pub n_judge_scored: usize,
+}
+
+fn env_key(backend: &str) -> String {
+    let var = if backend == "openai" { "OPENAI_API_KEY" } else { "ANTHROPIC_API_KEY" };
+    std::env::var(var).unwrap_or_default()
+}
+
+pub async fn run_eval(repo_root: &Path) -> std::io::Result<EvalSummary> {
+    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let eval = cfg.eval.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "no [eval] table in kirby.toml")
+    })?;
+    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+    let client = build_client(proxy.as_deref())
+        .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+
+    // Samples: generate or load.
+    let samples = if let Some(gen) = &eval.generate {
+        let prompts = load_prompts(&repo_root.join(&eval.prompts))?;
+        let key = std::env::var("OPENAI_API_KEY").unwrap_or_default();
+        let mut out = Vec::new();
+        for p in prompts {
+            let completion = generate_completion(&client, gen, &key, &p.user).await?;
+            out.push(Sample { id: p.id, prompt: p.user, completion });
+        }
+        out
+    } else {
+        load_samples(&repo_root.join(&eval.samples))?
+    };
+
+    let reference = load_reference(&repo_root.join(&eval.reference), 1000)?;
+    let ref_profile = reference_profile(&reference);
+    let anchors: Vec<String> = reference.iter().take(eval.anchors).cloned().collect();
+    let judge_key = env_key(&eval.judge.backend);
+
+    let mut rows = Vec::new();
+    let mut blended_sum = 0.0;
+    let mut n_judge = 0usize;
+    let mut dim_sums = [0.0f64; 5];
+    for s in &samples {
+        let prof = profile(&s.completion);
+        let h = heuristic_score(&prof, &ref_profile);
+        let judged = judge_sample(&client, &eval.judge, &judge_key, &anchors, &s.completion).await.ok();
+        let blended = match &judged {
+            Some(j) => {
+                n_judge += 1;
+                dim_sums[0] += j.cadence as f64;
+                dim_sums[1] += j.openings_closings as f64;
+                dim_sums[2] += j.humor as f64;
+                dim_sums[3] += j.structure as f64;
+                dim_sums[4] += j.no_corporate_filler as f64;
+                let jn = (j.overall as f64 - 1.0) / 4.0;
+                jn * eval.judge_weight + h * (1.0 - eval.judge_weight)
+            }
+            None => h,
+        };
+        blended_sum += blended;
+        rows.push(serde_json::json!({
+            "id": s.id,
+            "prompt": s.prompt,
+            "completion": s.completion,
+            "heuristic": h,
+            "judge": judged.as_ref().map(|j| serde_json::json!({
+                "cadence": j.cadence, "openings_closings": j.openings_closings,
+                "humor": j.humor, "structure": j.structure,
+                "no_corporate_filler": j.no_corporate_filler, "overall": j.overall,
+                "rationale": j.rationale,
+            })),
+            "blended": blended,
+        }));
+    }
+
+    let n_total = samples.len();
+    let mean_blended = if n_total > 0 { blended_sum / n_total as f64 } else { 0.0 };
+    let dim_names = ["cadence", "openings_closings", "humor", "structure", "no_corporate_filler"];
+    let per_dim: Vec<(String, f64)> = dim_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.to_string(), if n_judge > 0 { dim_sums[i] / n_judge as f64 } else { 0.0 }))
+        .collect();
+    let weakest = per_dim
+        .iter()
+        .filter(|(_, v)| *v > 0.0)
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        .map(|(n, _)| n.clone())
+        .unwrap_or_default();
+
+    // Write report.
+    let out_dir = repo_root.join(&eval.out);
+    std::fs::create_dir_all(&out_dir)?;
+    let report = serde_json::json!({
+        "mean_blended": mean_blended,
+        "n_total": n_total,
+        "n_judge_scored": n_judge,
+        "per_dimension_means": per_dim.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
+        "weakest_dimension": weakest,
+        "samples": rows,
+    });
+    std::fs::write(out_dir.join("report.json"), serde_json::to_string_pretty(&report)?)?;
+
+    let mut md = String::new();
+    md.push_str("# Voice-fidelity eval\n\n");
+    md.push_str(&format!("Mean blended voice-fidelity: **{mean_blended:.3}** ({n_judge}/{n_total} judge-scored)\n\n"));
+    md.push_str(&format!("Weakest dimension: **{weakest}**\n\n"));
+    md.push_str("## Per dimension (judge mean 1-5)\n\n");
+    for (n, v) in &per_dim {
+        md.push_str(&format!("- {n}: {v:.2}\n"));
+    }
+    std::fs::write(out_dir.join("report.md"), md)?;
+
+    Ok(EvalSummary { mean_blended, n_total, n_judge_scored: n_judge })
+}
 
 pub struct JudgeScores {
     pub cadence: u8,
@@ -506,6 +625,63 @@ mod tests {
         let out = generate_completion(&client, &gen, "k", "write something").await.unwrap();
         server.join().unwrap();
         assert_eq!(out, "generated text");
+    }
+
+    #[tokio::test]
+    async fn run_eval_consumes_samples_and_writes_report() {
+        use super::run_eval;
+        use std::fs;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // localhost judge (OpenAI shape), one connection per sample — accept in a loop
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 4096];
+                    let _ = s.read(&mut b);
+                    let judge = r#"{\"cadence\":4,\"openings_closings\":4,\"humor\":4,\"structure\":4,\"no_corporate_filler\":4,\"overall\":4,\"rationale\":\"ok\"}"#;
+                    let body = format!("{{\"choices\":[{{\"message\":{{\"content\":\"{judge}\"}}}}]}}");
+                    // Connection: close forces reqwest to open a fresh connection per request,
+                    // so the per-sample accept() loop below is reliable (no keep-alive reuse).
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = s.write_all(resp.as_bytes());
+                    let _ = s.flush();
+                }
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("kirby_run_eval_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("eval")).unwrap();
+        fs::write(root.join("eval/prompts.json"), r#"{"voice":[{"id":"v1","user":"u1"}]}"#).unwrap();
+        fs::write(
+            root.join("eval/samples.jsonl"),
+            "{\"id\":\"a\",\"prompt\":\"q\",\"completion\":\"i write lowercase. terse.\"}\n{\"id\":\"b\",\"prompt\":\"q2\",\"completion\":\"another short one. yes.\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("eval/reference.jsonl"),
+            "{\"messages\":[{\"role\":\"assistant\",\"content\":\"i write lowercase. terse.\"}]}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            format!(
+                "[eval]\nprompts=\"eval/prompts.json\"\nsamples=\"eval/samples.jsonl\"\nreference=\"eval/reference.jsonl\"\n\n[eval.judge]\nbackend=\"openai\"\nmodel=\"m\"\nbase_url=\"http://127.0.0.1:{port}\"\n"
+            ),
+        )
+        .unwrap();
+
+        let summary = run_eval(&root).await.unwrap();
+        server.join().unwrap();
+        assert_eq!(summary.n_total, 2);
+        assert!(root.join("eval/report/report.json").is_file());
+        assert!(root.join("eval/report/report.md").is_file());
+        let md = fs::read_to_string(root.join("eval/report/report.md")).unwrap();
+        assert!(md.contains("voice-fidelity") || md.contains("Voice"));
     }
 
     #[test]
