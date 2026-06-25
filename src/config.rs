@@ -33,12 +33,31 @@ pub struct NetworkConfig {
     pub proxy: Option<String>,
 }
 
+fn default_data_root() -> String { "data".to_string() }
+fn default_dataset_dir() -> String { "data/datasets/unsloth".to_string() }
+
+#[derive(Debug, Deserialize)]
+pub struct PathsConfig {
+    #[serde(default = "default_data_root")]
+    pub data_root: String,
+    #[serde(default = "default_dataset_dir")]
+    pub dataset_dir: String,
+}
+
+impl Default for PathsConfig {
+    fn default() -> Self {
+        PathsConfig { data_root: default_data_root(), dataset_dir: default_dataset_dir() }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct KirbyConfig {
     #[serde(default)]
     pub source: Vec<SourceConfig>,
     #[serde(default)]
     pub network: NetworkConfig,
+    #[serde(default)]
+    pub paths: PathsConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -173,6 +192,20 @@ mod tests {
         // a non-github host that merely contains the string must be Web, not Codebase
         assert!(matches!(detect_type("https://evil.com/?x=github.com", None), SourceType::Web));
         assert!(matches!(detect_type("https://notgithub.com.evil.net/x", None), SourceType::Web));
+    }
+
+    #[test]
+    fn paths_default_and_override() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.paths.data_root, "data");
+        assert_eq!(def.paths.dataset_dir, "data/datasets/unsloth");
+
+        let cfg: KirbyConfig = toml::from_str(
+            "[paths]\ndata_root = \"corpus\"\ndataset_dir = \"out/ds\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.paths.data_root, "corpus");
+        assert_eq!(cfg.paths.dataset_dir, "out/ds");
     }
 
     #[test]

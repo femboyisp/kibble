@@ -157,9 +157,12 @@ fn escape_non_ascii(s: &str) -> String {
 }
 
 pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
-    let raw_root = repo_root.join("data/raw/me");
-    let taxonomy = load_taxonomy(&repo_root.join("data/catalog/taxonomy.yaml"));
-    let overrides = load_overrides(&repo_root.join("data/catalog/overrides.json"));
+    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let data_root = repo_root.join(&cfg.paths.data_root);
+    let dataset_dir = repo_root.join(&cfg.paths.dataset_dir);
+    let raw_root = data_root.join("raw/me");
+    let taxonomy = load_taxonomy(&data_root.join("catalog/taxonomy.yaml"));
+    let overrides = load_overrides(&data_root.join("catalog/overrides.json"));
 
     let docs = load_raw_docs(&raw_root)?;
     let total_documents = docs.len();
@@ -176,7 +179,6 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     }
 
     // Fold configured sources.
-    let cfg = load_config(&repo_root.join("kirby.toml"));
     let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
     let client = crate::net::build_client(proxy.as_deref())
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
@@ -342,19 +344,19 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let (train, valid, test) = split_rows(rows_with_id);
     let (rtrain, rvalid, rtest) = split_rows(raw_rows_with_id);
 
-    let ds_dir = repo_root.join("data/datasets/unsloth");
+    let ds_dir = dataset_dir.clone();
     std::fs::create_dir_all(&ds_dir)?;
     let n_train = write_split(&ds_dir.join("train.jsonl"), &train, &rtrain)?;
     let n_valid = write_split(&ds_dir.join("valid.jsonl"), &valid, &rvalid)?;
     let n_test = write_split(&ds_dir.join("test.jsonl"), &test, &rtest)?;
 
-    // Mirror to data/.
+    // Mirror to data_root/.
     for name in ["train.jsonl", "valid.jsonl", "test.jsonl"] {
-        std::fs::copy(ds_dir.join(name), repo_root.join("data").join(name))?;
+        std::fs::copy(ds_dir.join(name), data_root.join(name))?;
     }
 
     // Catalog documents.jsonl + summary.json.
-    let cat_dir = repo_root.join("data/catalog");
+    let cat_dir = data_root.join("catalog");
     std::fs::create_dir_all(&cat_dir)?;
     write_catalog(&cat_dir, &entries)?;
 
