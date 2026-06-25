@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 mod config;
+mod dataset;
 mod net;
 mod build;
 mod catalog;
