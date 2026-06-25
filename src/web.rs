@@ -49,9 +49,59 @@ pub fn extract_main_text(html: &str) -> String {
     blocks.join("\n\n")
 }
 
+/// GET a URL and return the response body text, erroring on transport or HTTP status failure.
+pub async fn fetch_url(client: &reqwest::Client, url: &str) -> std::io::Result<String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("fetch failed for {url}: {e}")))?;
+    resp.text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("read body failed for {url}: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::extract_main_text;
+
+    #[tokio::test]
+    async fn fetch_url_gets_body_from_localhost() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf); // consume request
+                let body = "<html><body><p>Fetched body text.</p></body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/html\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let client = crate::net::build_client(None).unwrap();
+        let url = format!("http://127.0.0.1:{port}/");
+        let html = super::fetch_url(&client, &url).await.unwrap();
+        handle.join().unwrap();
+        assert!(html.contains("Fetched body text."));
+    }
+
+    #[tokio::test]
+    async fn fetch_url_errors_on_bad_host() {
+        let client = crate::net::build_client(None).unwrap();
+        // 127.0.0.1:1 — nothing listening; connection refused.
+        let res = super::fetch_url(&client, "http://127.0.0.1:1/").await;
+        assert!(res.is_err());
+    }
 
     #[test]
     fn extracts_article_text_and_drops_noise() {
