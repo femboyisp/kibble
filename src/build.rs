@@ -1,4 +1,5 @@
 use crate::catalog::{classify, load_overrides, load_taxonomy, CatalogEntry};
+use crate::codebase::scan_codebase;
 use crate::clean::clean_text;
 use crate::config::{detect_type, load_config, SourceType};
 use crate::corpus::{load_raw_docs, Document};
@@ -178,6 +179,25 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 }
                 source_stats.push((source.source_name(), t, v, te));
                 source_meta.push((source.source_name(), load.resolved_path.display().to_string(), load.skipped));
+                rows_with_id.extend(load.rows);
+            }
+            SourceType::Codebase => {
+                let abs = {
+                    let p = std::path::Path::new(&source.path);
+                    if p.is_absolute() { p.to_path_buf() } else { repo_root.join(p) }
+                };
+                let load = scan_codebase(source, &abs)
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
+                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
+                for (id, _) in &load.rows {
+                    match crate::text::split_bucket(id) {
+                        b if b < 78 => t += 1,
+                        b if b < 90 => v += 1,
+                        _ => te += 1,
+                    }
+                }
+                source_stats.push((source.source_name(), t, v, te));
+                source_meta.push((source.source_name(), abs.display().to_string(), 0));
                 rows_with_id.extend(load.rows);
             }
             other => {
@@ -399,5 +419,38 @@ mod tests {
         assert!(root.join("data/catalog/documents.jsonl").exists());
         // mirrored copy
         assert!(root.join("data/train.jsonl").exists());
+    }
+
+    #[test]
+    fn run_build_folds_codebase_source() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_cb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::create_dir_all(root.join("repo/src")).unwrap();
+        let body = "fn main() {
+    println!(\"a real source file here\");
+}
+".repeat(2);
+        fs::write(root.join("repo/src/main.rs"), &body).unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]
+path = \"repo\"
+type = \"codebase\"
+name = \"repo\"
+",
+        )
+        .unwrap();
+
+        let stats = run_build(&root).unwrap();
+        assert!(stats.sources.iter().any(|(n, _, _, _)| n == "repo"));
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        assert!(combined.contains("```rust"));
     }
 }

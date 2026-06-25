@@ -77,6 +77,20 @@ pub fn detect_type(path: &str, explicit: Option<&str>) -> SourceType {
         if p.join(".git").exists() {
             return SourceType::Codebase;
         }
+        if let Ok(entries) = std::fs::read_dir(p) {
+            for entry in entries.flatten() {
+                let ep = entry.path();
+                if ep.is_file() {
+                    if let Some(name) = ep.file_name().and_then(|n| n.to_str()) {
+                        if !crate::codebase::lang_for_path(name).is_empty()
+                            || name.eq_ignore_ascii_case("dockerfile")
+                        {
+                            return SourceType::Codebase;
+                        }
+                    }
+                }
+            }
+        }
         return SourceType::Files;
     }
     SourceType::Files
@@ -134,4 +148,16 @@ mod tests {
         let cfg = load_config(Path::new("/no/such/kirby.toml"));
         assert!(cfg.source.is_empty());
     }
+
+    #[test]
+    fn detects_code_dir_without_git() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("kirby_detect_cb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("main.rs"), "fn main() {}").unwrap();
+        assert!(matches!(detect_type(dir.to_str().unwrap(), None), SourceType::Codebase));
+    }
 }
+
+// TEMP: will be replaced by proper edit

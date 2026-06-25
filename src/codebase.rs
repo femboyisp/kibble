@@ -81,6 +81,7 @@ const SKIP_DIRS: &[&str] = &[
 
 pub struct CodebaseLoad {
     pub rows: Vec<(String, Row)>,
+    #[allow(dead_code)]
     pub files: usize,
 }
 
