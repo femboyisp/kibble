@@ -1,7 +1,11 @@
 use clap::{Parser, Subcommand};
 
+mod build;
+mod catalog;
 mod clean;
+mod corpus;
 mod ingest;
+mod text;
 
 #[derive(Parser)]
 #[command(name = "kirby", about = "Style-tuning data toolkit")]
@@ -14,6 +18,8 @@ struct Cli {
 enum Command {
     /// Apply text cleaning rules to stdin, writing the result to stdout.
     Clean,
+    /// Build the training-dataset JSONL from ingested raw docs.
+    Build,
     /// Ingest local sources (twitter, textfiles) into data/raw/me/.
     Ingest {
         /// Which source to ingest.
@@ -36,6 +42,13 @@ fn main() {
             let mut input = String::new();
             std::io::stdin().read_to_string(&mut input).expect("read stdin");
             print!("{}", clean::clean_text(&input));
+        }
+        Command::Build => {
+            let stats = build::run_build(std::path::Path::new(".")).expect("build");
+            println!(
+                "Build complete: {} docs -> train {} / valid {} / test {}",
+                stats.total_documents, stats.train, stats.valid, stats.test
+            );
         }
         Command::Ingest { source } => {
             use std::path::Path;

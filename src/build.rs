@@ -1,0 +1,298 @@
+use crate::catalog::{classify, load_overrides, load_taxonomy, CatalogEntry};
+use crate::clean::clean_text;
+use crate::corpus::{load_raw_docs, Document};
+use crate::text::{chunk_text, pick_template, split_bucket, topic_from_title};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub const SYSTEM_PROMPT: &str = "Write in my voice: direct, technical, slightly irreverent, like my blog posts and short posts — clear structure, no corporate filler.";
+
+pub const USER_PROMPT_TEMPLATES: &[&str] = &[
+    "Write this in my voice for a blog post: {topic}",
+    "Turn this idea into something I'd actually publish: {topic}",
+    "Explain the following the way I would write it: {topic}",
+    "Draft a short post about: {topic}",
+];
+
+pub const REFERENCE_USER_TEMPLATES: &[&str] = &[
+    "Match this BBS/hacker-text cadence (vocabulary and tone only, not facts): {topic}",
+    "Write a paragraph in old-school textfile voice about: {topic}",
+];
+
+pub const MAX_CHUNK_CHARS: usize = 3500;
+pub const MIN_LONGFORM_CHARS: usize = 120;
+
+#[derive(Serialize)]
+pub struct Msg {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Serialize)]
+pub struct Row {
+    pub messages: Vec<Msg>,
+}
+
+fn make_row(user: String, assistant: String) -> Row {
+    Row {
+        messages: vec![
+            Msg { role: "system".to_string(), content: SYSTEM_PROMPT.to_string() },
+            Msg { role: "user".to_string(), content: user },
+            Msg { role: "assistant".to_string(), content: assistant },
+        ],
+    }
+}
+
+pub fn doc_to_rows(doc: &Document) -> Vec<Row> {
+    let templates: &[&str] = if doc.is_reference {
+        REFERENCE_USER_TEMPLATES
+    } else {
+        USER_PROMPT_TEMPLATES
+    };
+
+    if doc.source == "twitter" {
+        if doc.text.chars().count() < 20 {
+            return vec![];
+        }
+        let topic: String = doc.text.chars().take(200).collect::<String>().replace('\n', " ");
+        let user = pick_template(&doc.doc_id, 0, templates).replace("{topic}", &topic);
+        return vec![make_row(user, doc.text.clone())];
+    }
+
+    let mut rows = Vec::new();
+    for (i, chunk) in chunk_text(&doc.text, MAX_CHUNK_CHARS).into_iter().enumerate() {
+        if chunk.chars().count() < MIN_LONGFORM_CHARS {
+            continue;
+        }
+        let topic = topic_from_title(&doc.title);
+        let user = pick_template(&doc.doc_id, i, templates).replace("{topic}", &topic);
+        rows.push(make_row(user, chunk));
+    }
+    rows
+}
+
+pub fn split_rows(rows_with_id: Vec<(String, Row)>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
+    let (mut train, mut valid, mut test) = (Vec::new(), Vec::new(), Vec::new());
+    for (doc_id, row) in rows_with_id {
+        let b = split_bucket(&doc_id);
+        if b < 78 {
+            train.push(row);
+        } else if b < 90 {
+            valid.push(row);
+        } else {
+            test.push(row);
+        }
+    }
+    (train, valid, test)
+}
+
+pub struct BuildStats {
+    pub train: usize,
+    pub valid: usize,
+    pub test: usize,
+    pub total_documents: usize,
+}
+
+fn write_jsonl(path: &Path, rows: &[Row]) -> std::io::Result<usize> {
+    let mut out = String::new();
+    let mut n = 0;
+    for row in rows {
+        // Apply clean_text to every message content, then serialize with non-ASCII escaped.
+        let cleaned = Row {
+            messages: row
+                .messages
+                .iter()
+                .map(|m| Msg { role: m.role.clone(), content: clean_text(&m.content) })
+                .collect(),
+        };
+        let json = serde_json::to_string(&cleaned).expect("serialize row");
+        out.push_str(&escape_non_ascii(&json));
+        out.push('\n');
+        n += 1;
+    }
+    std::fs::write(path, out)?;
+    Ok(n)
+}
+
+/// Match Python json.dumps(ensure_ascii=True): escape any non-ASCII scalar as \uXXXX.
+fn escape_non_ascii(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+        } else {
+            let mut buf = [0u16; 2];
+            for unit in ch.encode_utf16(&mut buf) {
+                out.push_str(&format!("\\u{:04x}", unit));
+            }
+        }
+    }
+    out
+}
+
+pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
+    let raw_root = repo_root.join("data/raw/me");
+    let taxonomy = load_taxonomy(&repo_root.join("data/catalog/taxonomy.yaml"));
+    let overrides = load_overrides(&repo_root.join("data/catalog/overrides.json"));
+
+    let docs = load_raw_docs(&raw_root)?;
+    let total_documents = docs.len();
+
+    let mut rows_with_id: Vec<(String, Row)> = Vec::new();
+    let mut entries: Vec<CatalogEntry> = Vec::new();
+    for doc in &docs {
+        let entry = classify(doc, &taxonomy, &overrides);
+        for row in doc_to_rows(doc) {
+            rows_with_id.push((doc.doc_id.clone(), row));
+        }
+        entries.push(entry);
+    }
+
+    let (train, valid, test) = split_rows(rows_with_id);
+
+    let ds_dir = repo_root.join("data/datasets/unsloth");
+    std::fs::create_dir_all(&ds_dir)?;
+    let n_train = write_jsonl(&ds_dir.join("train.jsonl"), &train)?;
+    let n_valid = write_jsonl(&ds_dir.join("valid.jsonl"), &valid)?;
+    let n_test = write_jsonl(&ds_dir.join("test.jsonl"), &test)?;
+
+    // Mirror to data/.
+    for name in ["train.jsonl", "valid.jsonl", "test.jsonl"] {
+        std::fs::copy(ds_dir.join(name), repo_root.join("data").join(name))?;
+    }
+
+    // Catalog documents.jsonl + summary.json.
+    let cat_dir = repo_root.join("data/catalog");
+    std::fs::create_dir_all(&cat_dir)?;
+    write_catalog(&cat_dir, &entries)?;
+
+    // stats.json.
+    let mut by_source: BTreeMap<String, usize> = BTreeMap::new();
+    for d in &docs {
+        *by_source.entry(d.source.clone()).or_insert(0) += 1;
+    }
+    let stats = serde_json::json!({
+        "train_examples": n_train,
+        "valid_examples": n_valid,
+        "test_examples": n_test,
+        "total_documents": total_documents,
+        "documents_by_source": by_source,
+    });
+    std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
+
+    Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents })
+}
+
+fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()> {
+    let mut docs_jsonl = String::new();
+    let mut by_role: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_bucket: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_topic: BTreeMap<String, usize> = BTreeMap::new();
+    for e in entries {
+        *by_role.entry(e.role.clone()).or_insert(0) += 1;
+        *by_bucket.entry(e.lora_bucket.clone()).or_insert(0) += 1;
+        for t in &e.topics {
+            *by_topic.entry(t.clone()).or_insert(0) += 1;
+        }
+        let row = serde_json::json!({
+            "doc_id": e.doc_id, "source": e.source, "title": e.title,
+            "role": e.role, "topics": e.topics, "lora_bucket": e.lora_bucket,
+            "rag": e.rag, "is_reference": e.is_reference, "chars": e.chars,
+        });
+        docs_jsonl.push_str(&serde_json::to_string(&row).expect("serialize catalog row"));
+        docs_jsonl.push('\n');
+    }
+    std::fs::write(cat_dir.join("documents.jsonl"), docs_jsonl)?;
+    let summary = serde_json::json!({
+        "documents": entries.len(), "by_role": by_role,
+        "by_lora_bucket": by_bucket, "by_topic": by_topic,
+    });
+    std::fs::write(cat_dir.join("summary.json"), serde_json::to_string_pretty(&summary)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus::Document;
+
+    fn doc(source: &str, text: &str) -> Document {
+        Document {
+            doc_id: format!("{source}:x"),
+            text: text.to_string(),
+            source: source.to_string(),
+            title: "my_post".to_string(),
+            is_reference: source == "textfile",
+        }
+    }
+
+    #[test]
+    fn twitter_makes_one_row_with_system_user_assistant() {
+        let rows = doc_to_rows(&doc("twitter", "this is a long enough tweet body"));
+        assert_eq!(rows.len(), 1);
+        let m = &rows[0].messages;
+        assert_eq!(m.len(), 3);
+        assert_eq!(m[0].role, "system");
+        assert_eq!(m[0].content, SYSTEM_PROMPT);
+        assert_eq!(m[1].role, "user");
+        assert_eq!(m[2].role, "assistant");
+        assert_eq!(m[2].content, "this is a long enough tweet body");
+    }
+
+    #[test]
+    fn short_twitter_is_skipped() {
+        let rows = doc_to_rows(&doc("twitter", "too short"));
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn reference_uses_reference_templates() {
+        let long = "word ".repeat(40); // > 120 chars
+        let rows = doc_to_rows(&doc("textfile", &long));
+        assert_eq!(rows.len(), 1);
+        // user content must come from a REFERENCE template (contains "textfile voice" or "BBS")
+        let u = &rows[0].messages[1].content;
+        assert!(u.contains("BBS") || u.contains("textfile voice"));
+    }
+
+    #[test]
+    fn split_rows_buckets_by_doc_id() {
+        let r = Row { messages: vec![] };
+        let (tr, va, te) = split_rows(vec![("twitter:111".to_string(), r)]);
+        assert_eq!(tr.len() + va.len() + te.len(), 1);
+    }
+
+    #[test]
+    fn run_build_writes_outputs_and_cleans_content() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_it_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me/twitter")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        // a tweet with an @mention that clean_text must strip at write time
+        fs::write(
+            root.join("data/raw/me/twitter/tweet_1.txt"),
+            "hello @bob this is a sufficiently long tweet body",
+        )
+        .unwrap();
+
+        let stats = run_build(&root).unwrap();
+        assert_eq!(stats.total_documents, 1);
+        assert_eq!(stats.train + stats.valid + stats.test, 1);
+
+        // The three JSONL exist and the mention was stripped in the written content.
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        assert!(combined.contains("hello this is a sufficiently long tweet body"));
+        assert!(!combined.contains("@bob"));
+        // stats.json + catalog written
+        assert!(root.join("data/datasets/unsloth/stats.json").exists());
+        assert!(root.join("data/catalog/documents.jsonl").exists());
+        // mirrored copy
+        assert!(root.join("data/train.jsonl").exists());
+    }
+}
