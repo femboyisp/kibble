@@ -108,6 +108,23 @@ pub struct EvalConfig {
     pub judge: JudgeConfig,
 }
 
+fn default_ingest_root() -> String { "data/ingest".to_string() }
+fn default_max_bytes() -> u64 { 1_073_741_824 }
+
+#[derive(Debug, Deserialize)]
+pub struct FetchConfig {
+    #[serde(default = "default_ingest_root")]
+    pub ingest_root: String,
+    #[serde(default = "default_max_bytes")]
+    pub max_bytes: u64,
+}
+
+impl Default for FetchConfig {
+    fn default() -> Self {
+        FetchConfig { ingest_root: default_ingest_root(), max_bytes: default_max_bytes() }
+    }
+}
+
 fn default_data_root() -> String { "data".to_string() }
 fn default_dataset_dir() -> String { "data/datasets/unsloth".to_string() }
 
@@ -137,6 +154,8 @@ pub struct KirbyConfig {
     pub pack: Option<PackConfig>,
     #[serde(default)]
     pub eval: Option<EvalConfig>,
+    #[serde(default)]
+    pub fetch: FetchConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -341,6 +360,17 @@ mod tests {
         assert!((e.judge_weight - 0.7).abs() < 1e-9); // default
         assert_eq!(e.judge.backend, "anthropic");
         assert!(e.generate.is_none());
+    }
+
+    #[test]
+    fn fetch_defaults_and_override() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.fetch.ingest_root, "data/ingest");
+        assert_eq!(def.fetch.max_bytes, 1_073_741_824);
+
+        let cfg: KirbyConfig = toml::from_str("[fetch]\ningest_root = \"dl\"\nmax_bytes = 1000\n").unwrap();
+        assert_eq!(cfg.fetch.ingest_root, "dl");
+        assert_eq!(cfg.fetch.max_bytes, 1000);
     }
 
     #[test]

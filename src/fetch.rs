@@ -1,0 +1,570 @@
+use std::io::Write;
+use std::path::Path;
+use scraper::{Html, Selector};
+use crate::config::load_config;
+use crate::git::{cache_slug, clone_repo};
+use crate::net::{build_client, resolve_proxy};
+
+pub async fn download_to_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<u64> {
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("download failed for {url}: {e}")))?;
+
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes {
+            return Err(std::io::Error::other(format!(
+                "{url}: content-length {len} exceeds max_bytes {max_bytes}"
+            )));
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::File::create(dest)?;
+    let mut total: u64 = 0;
+    loop {
+        let chunk = resp
+            .chunk()
+            .await
+            .map_err(|e| std::io::Error::other(format!("download read failed: {e}")))?;
+        let Some(chunk) = chunk else { break };
+        total += chunk.len() as u64;
+        if total > max_bytes {
+            drop(file);
+            let _ = std::fs::remove_file(dest);
+            return Err(std::io::Error::other(format!(
+                "{url}: download exceeded max_bytes {max_bytes}"
+            )));
+        }
+        file.write_all(&chunk)?;
+    }
+    Ok(total)
+}
+
+fn is_safe_rel(path: &Path) -> bool {
+    !path.is_absolute()
+        && path.components().all(|c| !matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_) | std::path::Component::RootDir))
+}
+
+fn extract_zip(archive: &Path, dest: &Path) -> std::io::Result<usize> {
+    let file = std::fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut count = 0;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let name = entry.enclosed_name().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe zip entry path")
+        })?;
+        if !is_safe_rel(&name) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe zip entry path"));
+        }
+        let out = dest.join(&name);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out)?;
+        } else {
+            if let Some(p) = out.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            let mut f = std::fs::File::create(&out)?;
+            std::io::copy(&mut entry, &mut f)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn extract_tar<R: std::io::Read>(reader: R, dest: &Path) -> std::io::Result<usize> {
+    let mut archive = tar::Archive::new(reader);
+    archive.set_preserve_permissions(false);
+    let mut count = 0;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let etype = entry.header().entry_type();
+        if etype.is_symlink() || etype.is_hard_link() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe tar link entry"));
+        }
+        let path = entry.path()?.into_owned();
+        if !is_safe_rel(&path) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe tar entry path"));
+        }
+        let is_file = etype.is_file();
+        if entry.unpack_in(dest)? && is_file {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub fn extract_archive(archive: &Path, dest: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(dest)?;
+    let name = archive.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    if name.ends_with(".zip") {
+        extract_zip(archive, dest)
+    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        let f = std::fs::File::open(archive)?;
+        extract_tar(flate2::read::GzDecoder::new(f), dest)
+    } else if name.ends_with(".tar") {
+        let f = std::fs::File::open(archive)?;
+        extract_tar(f, dest)
+    } else {
+        Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not an archive: {name}")))
+    }
+}
+
+fn is_archive(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.ends_with(".zip") || n.ends_with(".tar.gz") || n.ends_with(".tgz") || n.ends_with(".tar")
+}
+
+pub struct FetchResult {
+    pub handler: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+fn filename_from_url(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or("");
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        "download".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+pub async fn fetch_http_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    std::fs::create_dir_all(dest)?;
+    let name = filename_from_url(url);
+    let target = dest.join(&name);
+    let bytes = download_to_file(client, url, &target, max_bytes).await?;
+    if is_archive(&name) {
+        let n = extract_archive(&target, dest)?;
+        let _ = std::fs::remove_file(&target);
+        return Ok(FetchResult { handler: "http-archive".to_string(), files: n, bytes });
+    }
+    Ok(FetchResult { handler: "http-file".to_string(), files: 1, bytes })
+}
+
+pub async fn fetch_http_dir(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    std::fs::create_dir_all(dest)?;
+    let html = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("list failed for {url}: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("list read failed: {e}")))?;
+
+    let base = if url.ends_with('/') { url.to_string() } else { format!("{url}/") };
+    let sel = Selector::parse("a").unwrap();
+    let doc = Html::parse_document(&html);
+    let mut files = 0;
+    let mut bytes = 0u64;
+    for a in doc.select(&sel) {
+        let Some(href) = a.value().attr("href") else { continue };
+        // skip parent, absolute external, query/anchor, and directory links
+        if href.starts_with("..") || href.starts_with('?') || href.starts_with('#')
+            || href.starts_with('/') || href.contains("://") || href.ends_with('/')
+        {
+            continue;
+        }
+        let file_url = format!("{base}{href}");
+        let target = dest.join(filename_from_url(href));
+        match download_to_file(client, &file_url, &target, max_bytes).await {
+            Ok(n) => { files += 1; bytes += n; }
+            Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
+        }
+    }
+    Ok(FetchResult { handler: "http-dir".to_string(), files, bytes })
+}
+
+pub async fn fetch_hf_dataset(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    // derive scheme://host base and the dataset id (everything after /datasets/)
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let host = rest.split('/').next().unwrap_or("");
+    let base = format!("{scheme}://{host}");
+    let id = rest
+        .split_once("/datasets/")
+        .map(|(_, r)| r.trim_end_matches('/'))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a hf dataset url"))?;
+
+    std::fs::create_dir_all(dest)?;
+    let api = format!("{base}/api/datasets/{id}");
+    let meta = client
+        .get(&api)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("hf api failed for {api}: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("hf api read failed: {e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&meta)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    let mut files = 0;
+    let mut bytes = 0u64;
+    if let Some(siblings) = v.get("siblings").and_then(|s| s.as_array()) {
+        for sib in siblings {
+            let Some(rfile) = sib.get("rfilename").and_then(|r| r.as_str()) else { continue };
+            // safety: skip unsafe relative paths
+            if !is_safe_rel(Path::new(rfile)) {
+                continue;
+            }
+            let file_url = format!("{base}/datasets/{id}/resolve/main/{rfile}");
+            let target = dest.join(rfile);
+            match download_to_file(client, &file_url, &target, max_bytes).await {
+                Ok(n) => { files += 1; bytes += n; }
+                Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
+            }
+        }
+    }
+    Ok(FetchResult { handler: "huggingface".to_string(), files, bytes })
+}
+
+fn looks_like_git(url: &str) -> bool {
+    let l = url.to_lowercase();
+    (l.starts_with("http://") || l.starts_with("https://"))
+        && (l.contains("github.com") || l.ends_with(".git"))
+}
+
+fn looks_like_hf_dataset(url: &str) -> bool {
+    let l = url.to_lowercase();
+    l.contains("huggingface.co/datasets/")
+}
+
+pub async fn resolve(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    proxy: Option<&str>,
+) -> std::io::Result<FetchResult> {
+    if looks_like_git(url) {
+        clone_repo(url, dest, proxy)?;
+        let files = count_files(dest);
+        return Ok(FetchResult { handler: "git".to_string(), files, bytes: 0 });
+    }
+    if looks_like_hf_dataset(url) {
+        return fetch_hf_dataset(client, url, dest, max_bytes).await;
+    }
+    // an open-directory URL conventionally ends with '/'
+    if url.ends_with('/') {
+        return fetch_http_dir(client, url, dest, max_bytes).await;
+    }
+    fetch_http_file(client, url, dest, max_bytes).await
+}
+
+fn count_files(dir: &Path) -> usize {
+    let mut n = 0;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().and_then(|x| x.to_str()) != Some(".git") {
+                    n += count_files(&p);
+                }
+            } else {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+pub async fn run_fetch(
+    repo_root: &Path,
+    url: &str,
+    name: Option<&str>,
+) -> std::io::Result<FetchResult> {
+    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+    let client = build_client(proxy.as_deref())
+        .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+    let slug = name.map(|s| s.to_string()).unwrap_or_else(|| cache_slug(url));
+    let dest = repo_root.join(&cfg.fetch.ingest_root).join(&slug);
+    let result = resolve(&client, url, &dest, cfg.fetch.max_bytes, proxy.as_deref()).await?;
+    println!(
+        "Fetched [{}]: {} files, {} bytes -> {}",
+        result.handler, result.files, result.bytes, dest.display()
+    );
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn serve_once(body: Vec<u8>, with_len: bool) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 1024];
+                let _ = s.read(&mut b);
+                let mut head = String::from("HTTP/1.1 200 OK\r\nConnection: close\r\n");
+                if with_len {
+                    head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+                }
+                head.push_str("\r\n");
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&body);
+                let _ = s.flush();
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn downloads_small_file() {
+        let port = serve_once(b"hello world".to_vec(), true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_dl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("f.txt");
+        let n = download_to_file(&client, &format!("http://127.0.0.1:{port}/"), &dest, 1000).await.unwrap();
+        assert_eq!(n, 11);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "hello world");
+    }
+
+    #[test]
+    fn extracts_zip_and_rejects_zip_slip() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("kirby_zip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // a safe zip
+        let zpath = dir.join("ok.zip");
+        {
+            let f = std::fs::File::create(&zpath).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file("a/b.txt", o).unwrap();
+            z.write_all(b"hi").unwrap();
+            z.finish().unwrap();
+        }
+        let out = dir.join("out");
+        let n = extract_archive(&zpath, &out).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(std::fs::read_to_string(out.join("a/b.txt")).unwrap(), "hi");
+
+        // a zip-slip zip
+        let evil = dir.join("evil.zip");
+        {
+            let f = std::fs::File::create(&evil).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file("../escape.txt", o).unwrap();
+            z.write_all(b"x").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(extract_archive(&evil, &dir.join("out2")).is_err());
+    }
+
+    #[test]
+    fn extracts_tar_gz() {
+        let dir = std::env::temp_dir().join(format!("kirby_tgz_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tgz = dir.join("a.tar.gz");
+        {
+            let f = std::fs::File::create(&tgz).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut tar = tar::Builder::new(enc);
+            let data = b"tarred";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            tar.append_data(&mut header, "dir/file.txt", &data[..]).unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let out = dir.join("out");
+        let n = extract_archive(&tgz, &out).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(std::fs::read_to_string(out.join("dir/file.txt")).unwrap(), "tarred");
+    }
+
+    #[test]
+    fn rejects_tar_symlink_entry() {
+        let dir = std::env::temp_dir().join(format!("kirby_tarsym_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Build a .tar.gz with a symlink entry pointing outside dest
+        let tgz = dir.join("evil.tar.gz");
+        {
+            let f = std::fs::File::create(&tgz).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_link_name("../escape").unwrap();
+            header.set_cksum();
+            builder.append_data(&mut header, "evil", std::io::empty()).unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+
+        let out = dir.join("out");
+        let res = extract_archive(&tgz, &out);
+        assert!(res.is_err(), "symlink tar entry must be rejected");
+        let msg = res.unwrap_err().to_string();
+        assert!(msg.contains("unsafe tar link entry"), "unexpected error: {msg}");
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_via_stream() {
+        let port = serve_once(vec![b'x'; 100], false);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_dl_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("f.bin");
+        let res = download_to_file(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10).await;
+        assert!(res.is_err(), "oversized streaming download must return Err");
+        assert!(!dest.exists(), "partial file must be removed");
+    }
+
+    #[tokio::test]
+    async fn http_file_downloads_and_names_from_url() {
+        let port = serve_once(b"filedata".to_vec(), true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_hf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = fetch_http_file(&client, &format!("http://127.0.0.1:{port}/data/notes.txt"), &dir, 1000).await.unwrap();
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(dir.join("notes.txt")).unwrap(), "filedata");
+    }
+
+    #[tokio::test]
+    async fn http_dir_crawls_links() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        // server answers the index with two <a href> links, then serves each file
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024];
+                    let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("GET / ") || req.contains("GET /index") {
+                        b"<html><body><a href=\"a.txt\">a</a><a href=\"../up\">up</a><a href=\"b.txt\">b</a></body></html>".to_vec()
+                    } else if req.contains("a.txt") {
+                        b"AAA".to_vec()
+                    } else {
+                        b"BBB".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_hd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = fetch_http_dir(&client, &format!("http://127.0.0.1:{port}/"), &dir, 1000).await.unwrap();
+        assert_eq!(r.files, 2); // a.txt + b.txt; ../up skipped
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "AAA");
+    }
+
+    #[tokio::test]
+    async fn hf_dataset_lists_and_downloads() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024];
+                    let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/api/datasets/myds") {
+                        br#"{"siblings":[{"rfilename":"train.jsonl"},{"rfilename":".gitattributes"}]}"#.to_vec()
+                    } else if req.contains("/resolve/main/train.jsonl") {
+                        b"{\"x\":1}\n".to_vec()
+                    } else {
+                        b"attr".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_hfds_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = fetch_hf_dataset(&client, &format!("http://127.0.0.1:{port}/datasets/myds"), &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "huggingface");
+        assert!(r.files >= 1);
+        assert_eq!(std::fs::read_to_string(dir.join("train.jsonl")).unwrap(), "{\"x\":1}\n");
+    }
+
+    #[test]
+    fn filename_from_url_rejects_traversal() {
+        assert_eq!(filename_from_url("http://h/a/.."), "download");
+        assert_eq!(filename_from_url("http://h/a/."), "download");
+        assert_eq!(filename_from_url("http://h/dir/"), "download");
+        assert_eq!(filename_from_url("http://h/notes.txt?v=1"), "notes.txt");
+        assert_eq!(filename_from_url("http://h/data/x.jsonl"), "x.jsonl");
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_via_content_length() {
+        let port = serve_once(vec![b'x'; 100], true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_dl_big_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("f.bin");
+        let res = download_to_file(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10).await;
+        assert!(res.is_err());
+        assert!(!dest.exists(), "partial file must be removed");
+    }
+
+    #[tokio::test]
+    async fn run_fetch_stages_http_file_into_ingest_root() {
+        let port = serve_once(b"staged body".to_vec(), true);
+        let root = std::env::temp_dir().join(format!("kirby_runfetch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // default [fetch] ⇒ ingest_root data/ingest
+        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl")).await.unwrap();
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(root.join("data/ingest/mydl/note.txt")).unwrap(), "staged body");
+    }
+}
