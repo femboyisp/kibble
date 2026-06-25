@@ -72,12 +72,11 @@ pub fn topic_from_title(title: &str) -> String {
     }
 }
 
-pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
-    let text = clean_text(text);
-    let chars: Vec<char> = text.chars().collect();
+fn chunk_chars(chars: Vec<char>, max_chars: usize) -> Vec<String> {
     if chars.len() <= max_chars {
-        let t = text.trim();
-        return if t.is_empty() { vec![] } else { vec![t.to_string()] };
+        let t: String = chars.iter().collect();
+        let t = t.trim().to_string();
+        return if t.is_empty() { vec![] } else { vec![t] };
     }
     let overlap = max_chars / 8;
     let mut chunks = Vec::new();
@@ -106,6 +105,15 @@ pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
         start = (end.saturating_sub(overlap)).max(start + 1);
     }
     chunks
+}
+
+pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
+    let text = clean_text(text);
+    chunk_chars(text.chars().collect(), max_chars)
+}
+
+pub fn chunk_text_raw(text: &str, max_chars: usize) -> Vec<String> {
+    chunk_chars(text.chars().collect(), max_chars)
 }
 
 pub fn split_bucket(doc_id: &str) -> u8 {

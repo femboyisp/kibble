@@ -1,4 +1,5 @@
 use crate::catalog::{classify, load_overrides, load_taxonomy, CatalogEntry};
+use crate::codebase::scan_codebase;
 use crate::clean::clean_text;
 use crate::config::{detect_type, load_config, SourceType};
 use crate::corpus::{load_raw_docs, Document};
@@ -97,11 +98,11 @@ pub struct BuildStats {
     pub sources: Vec<(String, usize, usize, usize)>,
 }
 
-fn write_jsonl(path: &Path, rows: &[Row]) -> std::io::Result<usize> {
+fn write_split(path: &Path, clean_rows: &[Row], raw_rows: &[Row]) -> std::io::Result<usize> {
     let mut out = String::new();
     let mut n = 0;
-    for row in rows {
-        // Apply clean_text to every message content, then serialize with non-ASCII escaped.
+    for row in clean_rows {
+        // Apply clean_text to corpus/dataset rows at write time.
         let cleaned = Row {
             messages: row
                 .messages
@@ -110,6 +111,13 @@ fn write_jsonl(path: &Path, rows: &[Row]) -> std::io::Result<usize> {
                 .collect(),
         };
         let json = serde_json::to_string(&cleaned).expect("serialize row");
+        out.push_str(&escape_non_ascii(&json));
+        out.push('\n');
+        n += 1;
+    }
+    for row in raw_rows {
+        // Code rows: no clean_text — preserve $VAR, URLs, r/paths verbatim.
+        let json = serde_json::to_string(row).expect("serialize row");
         out.push_str(&escape_non_ascii(&json));
         out.push('\n');
         n += 1;
@@ -143,6 +151,7 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let total_documents = docs.len();
 
     let mut rows_with_id: Vec<(String, Row)> = Vec::new();
+    let mut raw_rows_with_id: Vec<(String, Row)> = Vec::new();
     let mut entries: Vec<CatalogEntry> = Vec::new();
     for doc in &docs {
         let entry = classify(doc, &taxonomy, &overrides);
@@ -180,6 +189,25 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 source_meta.push((source.source_name(), load.resolved_path.display().to_string(), load.skipped));
                 rows_with_id.extend(load.rows);
             }
+            SourceType::Codebase => {
+                let abs = {
+                    let p = std::path::Path::new(&source.path);
+                    if p.is_absolute() { p.to_path_buf() } else { repo_root.join(p) }
+                };
+                let load = scan_codebase(source, &abs)
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
+                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
+                for (id, _) in &load.rows {
+                    match crate::text::split_bucket(id) {
+                        b if b < 78 => t += 1,
+                        b if b < 90 => v += 1,
+                        _ => te += 1,
+                    }
+                }
+                source_stats.push((source.source_name(), t, v, te));
+                source_meta.push((source.source_name(), abs.display().to_string(), 0));
+                raw_rows_with_id.extend(load.rows);
+            }
             other => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Unsupported,
@@ -190,12 +218,13 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     }
 
     let (train, valid, test) = split_rows(rows_with_id);
+    let (rtrain, rvalid, rtest) = split_rows(raw_rows_with_id);
 
     let ds_dir = repo_root.join("data/datasets/unsloth");
     std::fs::create_dir_all(&ds_dir)?;
-    let n_train = write_jsonl(&ds_dir.join("train.jsonl"), &train)?;
-    let n_valid = write_jsonl(&ds_dir.join("valid.jsonl"), &valid)?;
-    let n_test = write_jsonl(&ds_dir.join("test.jsonl"), &test)?;
+    let n_train = write_split(&ds_dir.join("train.jsonl"), &train, &rtrain)?;
+    let n_valid = write_split(&ds_dir.join("valid.jsonl"), &valid, &rvalid)?;
+    let n_test = write_split(&ds_dir.join("test.jsonl"), &test, &rtest)?;
 
     // Mirror to data/.
     for name in ["train.jsonl", "valid.jsonl", "test.jsonl"] {
@@ -399,5 +428,68 @@ mod tests {
         assert!(root.join("data/catalog/documents.jsonl").exists());
         // mirrored copy
         assert!(root.join("data/train.jsonl").exists());
+    }
+
+    #[test]
+    fn run_build_preserves_code_tokens_verbatim() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_code_tok_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::create_dir_all(root.join("repo/src")).unwrap();
+        // Content with tokens that clean_text would strip: $PATH, https://, r/rust
+        let body = "fn main() {\n    let p = \"$PATH\";\n    let u = \"https://example.com/x\";\n    let r = \"r/rust\";\n    println!(\"{p}{u}{r}\");\n}\n".repeat(2);
+        fs::write(root.join("repo/src/conf.rs"), &body).unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]\npath = \"repo\"\ntype = \"codebase\"\nname = \"repo\"\n",
+        )
+        .unwrap();
+
+        let _stats = run_build(&root).unwrap();
+
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+
+        assert!(combined.contains("$PATH"), "clean_text stripped $PATH from code row");
+        assert!(combined.contains("https://example.com/x"), "clean_text stripped URL from code row");
+        assert!(combined.contains("r/rust"), "clean_text stripped r/rust from code row");
+    }
+
+    #[test]
+    fn run_build_folds_codebase_source() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_cb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::create_dir_all(root.join("repo/src")).unwrap();
+        let body = "fn main() {
+    println!(\"a real source file here\");
+}
+".repeat(2);
+        fs::write(root.join("repo/src/main.rs"), &body).unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]
+path = \"repo\"
+type = \"codebase\"
+name = \"repo\"
+",
+        )
+        .unwrap();
+
+        let stats = run_build(&root).unwrap();
+        assert!(stats.sources.iter().any(|(n, _, _, _)| n == "repo"));
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        assert!(combined.contains("```rust"));
     }
 }
