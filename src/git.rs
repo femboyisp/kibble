@@ -18,7 +18,19 @@ pub fn cache_slug(url: &str) -> String {
         .collect()
 }
 
+/// Clone a git repository into `dest`.
+///
+/// When `proxy` is `None`, the git child process inherits the ambient
+/// environment, including `http_proxy`, `https_proxy`, and `all_proxy`.
+/// KIRBY intentionally does **not** scrub those variables; callers that
+/// need a proxy-free clone should unset them before calling this function.
 pub fn clone_repo(url: &str, dest: &Path, proxy: Option<&str>) -> std::io::Result<()> {
+    if url.starts_with('-') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to clone url starting with '-': {url}"),
+        ));
+    }
     if dest.exists() {
         return Ok(()); // cached clone — reuse
     }
@@ -26,7 +38,8 @@ pub fn clone_repo(url: &str, dest: &Path, proxy: Option<&str>) -> std::io::Resul
         std::fs::create_dir_all(parent)?;
     }
     let mut cmd = Command::new("git");
-    cmd.args(["clone", "--depth", "1", "--single-branch", url])
+    cmd.args(["clone", "--depth", "1", "--single-branch", "--"])
+        .arg(url)
         .arg(dest);
     for (k, v) in proxy_env(proxy) {
         cmd.env(k, v);
@@ -48,6 +61,7 @@ pub fn clone_repo(url: &str, dest: &Path, proxy: Option<&str>) -> std::io::Resul
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::ErrorKind;
     use std::process::Command;
 
     #[test]
@@ -68,6 +82,16 @@ mod tests {
     #[test]
     fn cache_slug_sanitizes() {
         assert_eq!(cache_slug("https://github.com/u/r"), "https___github.com_u_r");
+    }
+
+    #[test]
+    fn clone_repo_rejects_dash_leading_url() {
+        let dest = std::env::temp_dir()
+            .join(format!("kirby_dash_test_{}", std::process::id()));
+        let result = clone_repo("--upload-pack=evil", &dest, None);
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert!(!dest.exists(), "dest must not be created for rejected url");
     }
 
     #[test]
@@ -95,5 +119,6 @@ mod tests {
 
         // second call reuses (no error, dest already present)
         clone_repo(src.to_str().unwrap(), &dest, None).unwrap();
+        let _ = fs::remove_dir_all(&base);
     }
 }
