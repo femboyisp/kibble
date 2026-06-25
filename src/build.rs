@@ -1,6 +1,8 @@
 use crate::catalog::{classify, load_overrides, load_taxonomy, CatalogEntry};
 use crate::clean::clean_text;
+use crate::config::{detect_type, load_config, SourceType};
 use crate::corpus::{load_raw_docs, Document};
+use crate::dataset::load_dataset_rows;
 use crate::text::{chunk_text, pick_template, split_bucket, topic_from_title};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -92,6 +94,7 @@ pub struct BuildStats {
     pub valid: usize,
     pub test: usize,
     pub total_documents: usize,
+    pub sources: Vec<(String, usize, usize, usize)>,
 }
 
 fn write_jsonl(path: &Path, rows: &[Row]) -> std::io::Result<usize> {
@@ -149,6 +152,43 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         entries.push(entry);
     }
 
+    // Fold configured sources (2.5a: dataset type only).
+    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let mut source_stats: Vec<(String, usize, usize, usize)> = Vec::new();
+    let mut source_meta: Vec<(String, String, usize)> = Vec::new(); // (name, resolved_path, skipped)
+    for source in &cfg.source {
+        match detect_type(&source.path, source.r#type.as_deref()) {
+            SourceType::Dataset => {
+                // Resolve relative paths against repo_root so kirby.toml paths work.
+                let abs_path = {
+                    let p = std::path::Path::new(&source.path);
+                    if p.is_absolute() { source.path.clone() } else { repo_root.join(p).to_string_lossy().into_owned() }
+                };
+                let mut resolved_source = source.clone();
+                resolved_source.path = abs_path;
+                let load = load_dataset_rows(&resolved_source)
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
+                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
+                for (id, _) in &load.rows {
+                    match crate::text::split_bucket(id) {
+                        b if b < 78 => t += 1,
+                        b if b < 90 => v += 1,
+                        _ => te += 1,
+                    }
+                }
+                source_stats.push((source.source_name(), t, v, te));
+                source_meta.push((source.source_name(), load.resolved_path.display().to_string(), load.skipped));
+                rows_with_id.extend(load.rows);
+            }
+            other => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!("source '{}' has type {other:?}, not supported until phase 2.5b/2.5c", source.source_name()),
+                ));
+            }
+        }
+    }
+
     let (train, valid, test) = split_rows(rows_with_id);
 
     let ds_dir = repo_root.join("data/datasets/unsloth");
@@ -172,16 +212,27 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     for d in &docs {
         *by_source.entry(d.source.clone()).or_insert(0) += 1;
     }
+    let sources_json: serde_json::Map<String, serde_json::Value> = source_stats
+        .iter()
+        .zip(source_meta.iter())
+        .map(|((name, t, v, te), (_, path, skipped))| {
+            (
+                name.clone(),
+                serde_json::json!({ "train": t, "valid": v, "test": te, "resolved_path": path, "skipped": skipped }),
+            )
+        })
+        .collect();
     let stats = serde_json::json!({
         "train_examples": n_train,
         "valid_examples": n_valid,
         "test_examples": n_test,
         "total_documents": total_documents,
         "documents_by_source": by_source,
+        "sources": sources_json,
     });
     std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
 
-    Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents })
+    Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents, sources: source_stats })
 }
 
 fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()> {
@@ -261,6 +312,60 @@ mod tests {
         let r = Row { messages: vec![] };
         let (tr, va, te) = split_rows(vec![("twitter:111".to_string(), r)]);
         assert_eq!(tr.len() + va.len() + te.len(), 1);
+    }
+
+    #[test]
+    fn run_build_folds_configured_dataset() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_ds_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me/twitter")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::write(
+            root.join("data/raw/me/twitter/tweet_1.txt"),
+            "a sufficiently long tweet body here",
+        )
+        .unwrap();
+        // external dataset + kirby.toml pointing at it
+        fs::write(
+            root.join("ext.jsonl"),
+            r#"{"id":"x","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"there"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n",
+        )
+        .unwrap();
+
+        let stats = run_build(&root).unwrap();
+        // 1 tweet doc + 1 dataset row across the splits
+        let total: usize = stats.train + stats.valid + stats.test;
+        assert_eq!(total, 2);
+        assert!(stats.sources.iter().any(|(n, _, _, _)| n == "ext"));
+
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        assert!(combined.contains("there"));
+        assert!(combined.contains("SYS"));
+        // stats.json carries the sources map
+        let stats_txt = fs::read_to_string(root.join("data/datasets/unsloth/stats.json")).unwrap();
+        assert!(stats_txt.contains("\"sources\""));
+        assert!(stats_txt.contains("\"ext\""));
+    }
+
+    #[test]
+    fn run_build_errors_on_unsupported_source_type() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_unsup_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::write(root.join("kirby.toml"), "[[source]]\npath = \"https://example.com/post\"\n").unwrap();
+        assert!(run_build(&root).is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::path::Path;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 pub struct SourceConfig {
     pub path: String,
     #[serde(rename = "type")]
@@ -10,6 +10,7 @@ pub struct SourceConfig {
     pub max_rows: Option<usize>,
     pub system_prompt: Option<String>,
     pub user_prefix: Option<String>,
+    #[allow(dead_code)]
     pub role: Option<String>,
 }
 
