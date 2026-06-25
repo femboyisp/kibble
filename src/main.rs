@@ -39,6 +39,14 @@ enum Command {
         #[arg(value_enum)]
         source: IngestSource,
     },
+    /// Fetch a URL (http file/dir, HuggingFace dataset, git, archive) into the ingest tree.
+    Fetch {
+        /// URL to fetch.
+        url: String,
+        /// Optional bundle name (default: a slug of the URL).
+        #[arg(long)]
+        name: Option<String>,
+    },
 }
 
 #[derive(clap::ValueEnum, Clone)]
@@ -76,6 +84,11 @@ async fn main() {
                 "Eval complete: {} samples, {} judge-scored, mean voice-fidelity {:.3}",
                 s.n_total, s.n_judge_scored, s.mean_blended
             );
+        }
+        Command::Fetch { url, name } => {
+            fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref())
+                .await
+                .expect("fetch");
         }
         Command::Ingest { source } => {
             use std::path::Path;

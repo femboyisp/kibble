@@ -1,6 +1,9 @@
 use std::io::Write;
 use std::path::Path;
 use scraper::{Html, Selector};
+use crate::config::load_config;
+use crate::git::{cache_slug, clone_repo};
+use crate::net::{build_client, resolve_proxy};
 
 pub async fn download_to_file(
     client: &reqwest::Client,
@@ -245,6 +248,75 @@ pub async fn fetch_hf_dataset(
     Ok(FetchResult { handler: "huggingface".to_string(), files, bytes })
 }
 
+fn looks_like_git(url: &str) -> bool {
+    let l = url.to_lowercase();
+    (l.starts_with("http://") || l.starts_with("https://"))
+        && (l.contains("github.com") || l.ends_with(".git"))
+}
+
+fn looks_like_hf_dataset(url: &str) -> bool {
+    let l = url.to_lowercase();
+    l.contains("huggingface.co/datasets/")
+}
+
+pub async fn resolve(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    proxy: Option<&str>,
+) -> std::io::Result<FetchResult> {
+    if looks_like_git(url) {
+        clone_repo(url, dest, proxy)?;
+        let files = count_files(dest);
+        return Ok(FetchResult { handler: "git".to_string(), files, bytes: 0 });
+    }
+    if looks_like_hf_dataset(url) {
+        return fetch_hf_dataset(client, url, dest, max_bytes).await;
+    }
+    // an open-directory URL conventionally ends with '/'
+    if url.ends_with('/') {
+        return fetch_http_dir(client, url, dest, max_bytes).await;
+    }
+    fetch_http_file(client, url, dest, max_bytes).await
+}
+
+fn count_files(dir: &Path) -> usize {
+    let mut n = 0;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().and_then(|x| x.to_str()) != Some(".git") {
+                    n += count_files(&p);
+                }
+            } else {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+pub async fn run_fetch(
+    repo_root: &Path,
+    url: &str,
+    name: Option<&str>,
+) -> std::io::Result<FetchResult> {
+    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+    let client = build_client(proxy.as_deref())
+        .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+    let slug = name.map(|s| s.to_string()).unwrap_or_else(|| cache_slug(url));
+    let dest = repo_root.join(&cfg.fetch.ingest_root).join(&slug);
+    let result = resolve(&client, url, &dest, cfg.fetch.max_bytes, proxy.as_deref()).await?;
+    println!(
+        "Fetched [{}]: {} files, {} bytes -> {}",
+        result.handler, result.files, result.bytes, dest.display()
+    );
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,5 +555,18 @@ mod tests {
         let res = download_to_file(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10).await;
         assert!(res.is_err());
         assert!(!dest.exists(), "partial file must be removed");
+    }
+
+    #[tokio::test]
+    async fn run_fetch_stages_http_file_into_ingest_root() {
+        let port = serve_once(b"staged body".to_vec(), true);
+        let root = std::env::temp_dir().join(format!("kirby_runfetch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // default [fetch] ⇒ ingest_root data/ingest
+        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl")).await.unwrap();
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(root.join("data/ingest/mydl/note.txt")).unwrap(), "staged body");
     }
 }
