@@ -34,6 +34,16 @@ mod tests {
     }
 
     #[test]
+    fn split_bucket_matches_python_full_sha256_mod_100() {
+        // Expected values precomputed in Python:
+        //   python3 -c "import hashlib; print(int(hashlib.sha256(b'twitter:111').hexdigest(),16)%100)"
+        // twitter:111 -> 46 ; blog:hello -> 56 ; textfile:phrack_1 -> 66
+        assert_eq!(split_bucket("twitter:111"), 46);
+        assert_eq!(split_bucket("blog:hello"), 56);
+        assert_eq!(split_bucket("textfile:phrack_1"), 66);
+    }
+
+    #[test]
     fn pick_template_is_deterministic() {
         let templates = ["a {topic}", "b {topic}", "c {topic}"];
         let first = pick_template("doc:1", 0, &templates);
@@ -100,12 +110,12 @@ pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
 
 pub fn split_bucket(doc_id: &str) -> u8 {
     let digest = Sha256::digest(doc_id.as_bytes());
-    // Take the high 16 bytes as a u128, mod 100 (matches Python's full-int mod 100
-    // because 2^128 % 100 cycling is irrelevant: we replicate by using full hash via u128 of first 16 bytes).
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    let n = u128::from_be_bytes(bytes);
-    (n % 100) as u8
+    // Replicate Python's int(hexdigest,16) % 100 by reducing mod 100 byte-by-byte.
+    let mut acc: u32 = 0;
+    for b in digest.iter() {
+        acc = (acc * 256 + *b as u32) % 100;
+    }
+    acc as u8
 }
 
 pub fn pick_template<'a>(doc_id: &str, chunk_idx: usize, templates: &'a [&'a str]) -> &'a str {
