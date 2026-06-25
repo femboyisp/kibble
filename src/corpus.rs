@@ -36,7 +36,13 @@ pub fn load_raw_docs(raw_root: &Path) -> std::io::Result<Vec<Document>> {
                 continue;
             }
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            let text = fs::read_to_string(&path).unwrap_or_default();
+            let text = match fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("kirby: skipping unreadable {}: {e}", path.display());
+                    continue;
+                }
+            };
             if text.trim().is_empty() {
                 continue;
             }

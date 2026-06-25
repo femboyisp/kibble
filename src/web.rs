@@ -5,32 +5,27 @@ use scraper::{Html, Selector};
 pub fn extract_main_text(html: &str) -> String {
     let doc = Html::parse_document(html);
 
-    // Choose the root subtree: first <article>, else first <main>, else <body>.
-    let root_sel = ["article", "main", "body"]
-        .iter()
-        .find_map(|tag| {
-            let sel = Selector::parse(tag).ok()?;
-            doc.select(&sel).next().map(|_| Selector::parse(tag).unwrap())
-        });
-    let Some(root_sel) = root_sel else {
-        return String::new();
-    };
-    let Some(root) = doc.select(&root_sel).next() else {
+    let root = ["article", "main", "body"].iter().find_map(|tag| {
+        let sel = Selector::parse(tag).ok()?;
+        doc.select(&sel).next()
+    });
+    let Some(root) = root else {
         return String::new();
     };
 
-    // Ancestor tags whose text we must exclude.
     let skip = ["script", "style", "noscript", "nav", "header", "footer"];
+    let block_tags = ["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre"];
     let block_sel = Selector::parse("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre").unwrap();
 
     let mut blocks: Vec<String> = Vec::new();
     for el in root.select(&block_sel) {
-        // Skip if any ancestor is an excluded tag.
+        // Walk ancestors: exclude if under a noise tag, or nested inside another block tag.
         let mut excluded = false;
         let mut cur = el.parent();
         while let Some(node) = cur {
             if let Some(e) = scraper::ElementRef::wrap(node) {
-                if skip.contains(&e.value().name()) {
+                let name = e.value().name();
+                if skip.contains(&name) || block_tags.contains(&name) {
                     excluded = true;
                     break;
                 }
@@ -40,10 +35,14 @@ pub fn extract_main_text(html: &str) -> String {
         if excluded {
             continue;
         }
-        let text: String = el.text().collect::<Vec<_>>().join(" ");
-        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !collapsed.is_empty() {
-            blocks.push(collapsed);
+        let raw: String = el.text().collect::<Vec<_>>().join("");
+        let block = if el.value().name() == "pre" {
+            raw.trim_matches('\n').trim_end().to_string()
+        } else {
+            el.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        if !block.is_empty() {
+            blocks.push(block);
         }
     }
     blocks.join("\n\n")
@@ -131,5 +130,19 @@ mod tests {
     #[test]
     fn empty_on_no_text() {
         assert_eq!(extract_main_text("<html><body></body></html>"), "");
+    }
+
+    #[test]
+    fn preserves_pre_whitespace() {
+        let html = "<html><body><article><pre>fn main() {\n    let x = 1;\n}</pre></article></body></html>";
+        let out = super::extract_main_text(html);
+        assert_eq!(out, "fn main() {\n    let x = 1;\n}");
+    }
+
+    #[test]
+    fn dedupes_nested_block_text() {
+        let html = "<html><body><article><blockquote><p>quoted line</p></blockquote></article></body></html>";
+        // blockquote text already contains the <p> text; must appear once, not twice
+        assert_eq!(super::extract_main_text(html), "quoted line");
     }
 }

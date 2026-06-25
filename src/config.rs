@@ -12,6 +12,7 @@ pub struct SourceConfig {
     pub user_prefix: Option<String>,
     #[allow(dead_code)]
     pub role: Option<String>,
+    pub preserve_code: Option<bool>,
 }
 
 impl SourceConfig {
@@ -49,6 +50,21 @@ pub enum SourceType {
     Files,
 }
 
+fn url_host(url: &str) -> Option<String> {
+    // strip scheme
+    let after = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    // host ends at the first '/', '?', or '#'
+    let host = after.split(['/', '?', '#']).next().unwrap_or("");
+    // drop userinfo and port
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host);
+    if host.is_empty() { None } else { Some(host.to_lowercase()) }
+}
+
+fn is_github_host(url: &str) -> bool {
+    matches!(url_host(url).as_deref(), Some("github.com") | Some("www.github.com"))
+}
+
 pub fn detect_type(path: &str, explicit: Option<&str>) -> SourceType {
     if let Some(t) = explicit {
         return match t.to_lowercase().as_str() {
@@ -61,7 +77,7 @@ pub fn detect_type(path: &str, explicit: Option<&str>) -> SourceType {
     }
     let lower = path.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        if lower.contains("github.com") {
+        if is_github_host(&lower) {
             return SourceType::Codebase;
         }
         return SourceType::Web;
@@ -147,6 +163,16 @@ mod tests {
     fn missing_config_is_default() {
         let cfg = load_config(Path::new("/no/such/kirby.toml"));
         assert!(cfg.source.is_empty());
+    }
+
+    #[test]
+    fn github_detection_is_host_anchored() {
+        // genuine github → Codebase
+        assert!(matches!(detect_type("https://github.com/u/r", None), SourceType::Codebase));
+        assert!(matches!(detect_type("https://www.github.com/u/r", None), SourceType::Codebase));
+        // a non-github host that merely contains the string must be Web, not Codebase
+        assert!(matches!(detect_type("https://evil.com/?x=github.com", None), SourceType::Web));
+        assert!(matches!(detect_type("https://notgithub.com.evil.net/x", None), SourceType::Web));
     }
 
     #[test]
