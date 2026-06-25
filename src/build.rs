@@ -144,7 +144,7 @@ fn escape_non_ascii(s: &str) -> String {
     out
 }
 
-pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
+pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let raw_root = repo_root.join("data/raw/me");
     let taxonomy = load_taxonomy(&repo_root.join("data/catalog/taxonomy.yaml"));
     let overrides = load_overrides(&repo_root.join("data/catalog/overrides.json"));
@@ -163,8 +163,11 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         entries.push(entry);
     }
 
-    // Fold configured sources (2.5a: dataset type only).
+    // Fold configured sources.
     let cfg = load_config(&repo_root.join("kirby.toml"));
+    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+    let client = crate::net::build_client(proxy.as_deref())
+        .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
     let mut source_stats: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut source_meta: Vec<(String, String, usize)> = Vec::new(); // (name, resolved_path, skipped)
     for source in &cfg.source {
@@ -194,7 +197,6 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
             SourceType::Codebase => {
                 let lower = source.path.to_lowercase();
                 let scan_dir = if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://") {
-                    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
                     let dest = repo_root.join(".kirby-cache").join(cache_slug(&source.path));
                     clone_repo(&source.path, &dest, proxy.as_deref())
                         .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
@@ -216,6 +218,34 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 source_stats.push((source.source_name(), t, v, te));
                 source_meta.push((source.source_name(), scan_dir.display().to_string(), 0));
                 raw_rows_with_id.extend(load.rows);
+            }
+            SourceType::Web => {
+                let html = crate::web::fetch_url(&client, &source.path)
+                    .await
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
+                let text = crate::web::extract_main_text(&html);
+                let name = source.source_name();
+                let doc = crate::corpus::Document {
+                    doc_id: format!("{name}:{}", crate::git::cache_slug(&source.path)),
+                    text,
+                    source: name.clone(),
+                    title: name.clone(),
+                    is_reference: false,
+                };
+                let rows = doc_to_rows(&doc);
+                let n_rows = rows.len();
+                for row in rows {
+                    rows_with_id.push((doc.doc_id.clone(), row));
+                }
+                // All rows from this URL share one doc_id, so they all land in one split.
+                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
+                match crate::text::split_bucket(&doc.doc_id) {
+                    b if b < 78 => t = n_rows,
+                    b if b < 90 => v = n_rows,
+                    _ => te = n_rows,
+                }
+                source_stats.push((name.clone(), t, v, te));
+                source_meta.push((name, source.path.clone(), 0));
             }
             other => {
                 return Err(std::io::Error::new(
@@ -352,8 +382,8 @@ mod tests {
         assert_eq!(tr.len() + va.len() + te.len(), 1);
     }
 
-    #[test]
-    fn run_build_folds_configured_dataset() {
+    #[tokio::test]
+    async fn run_build_folds_configured_dataset() {
         use super::run_build;
         use std::fs;
         let root = std::env::temp_dir().join(format!("kirby_build_ds_{}", std::process::id()));
@@ -377,7 +407,7 @@ mod tests {
         )
         .unwrap();
 
-        let stats = run_build(&root).unwrap();
+        let stats = run_build(&root).await.unwrap();
         // 1 tweet doc + 1 dataset row across the splits
         let total: usize = stats.train + stats.valid + stats.test;
         assert_eq!(total, 2);
@@ -395,19 +425,19 @@ mod tests {
         assert!(stats_txt.contains("\"ext\""));
     }
 
-    #[test]
-    fn run_build_errors_on_unsupported_source_type() {
+    #[tokio::test]
+    async fn run_build_errors_on_unsupported_source_type() {
         use super::run_build;
         use std::fs;
         let root = std::env::temp_dir().join(format!("kirby_build_unsup_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
-        fs::write(root.join("kirby.toml"), "[[source]]\npath = \"https://example.com/post\"\n").unwrap();
-        assert!(run_build(&root).is_err());
+        fs::write(root.join("kirby.toml"), "[[source]]\npath = \"page.html\"\n").unwrap();
+        assert!(run_build(&root).await.is_err());
     }
 
-    #[test]
-    fn run_build_writes_outputs_and_cleans_content() {
+    #[tokio::test]
+    async fn run_build_writes_outputs_and_cleans_content() {
         use super::run_build;
         use std::fs;
         let root = std::env::temp_dir().join(format!("kirby_build_it_{}", std::process::id()));
@@ -421,7 +451,7 @@ mod tests {
         )
         .unwrap();
 
-        let stats = run_build(&root).unwrap();
+        let stats = run_build(&root).await.unwrap();
         assert_eq!(stats.total_documents, 1);
         assert_eq!(stats.train + stats.valid + stats.test, 1);
 
@@ -439,8 +469,8 @@ mod tests {
         assert!(root.join("data/train.jsonl").exists());
     }
 
-    #[test]
-    fn run_build_preserves_code_tokens_verbatim() {
+    #[tokio::test]
+    async fn run_build_preserves_code_tokens_verbatim() {
         use super::run_build;
         use std::fs;
         let root = std::env::temp_dir().join(format!("kirby_build_code_tok_{}", std::process::id()));
@@ -457,7 +487,7 @@ mod tests {
         )
         .unwrap();
 
-        let _stats = run_build(&root).unwrap();
+        let _stats = run_build(&root).await.unwrap();
 
         let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
             .iter()
@@ -469,8 +499,8 @@ mod tests {
         assert!(combined.contains("r/rust"), "clean_text stripped r/rust from code row");
     }
 
-    #[test]
-    fn run_build_folds_codebase_source() {
+    #[tokio::test]
+    async fn run_build_folds_codebase_source() {
         use super::run_build;
         use std::fs;
         let root = std::env::temp_dir().join(format!("kirby_build_cb_{}", std::process::id()));
@@ -493,7 +523,7 @@ name = \"repo\"
         )
         .unwrap();
 
-        let stats = run_build(&root).unwrap();
+        let stats = run_build(&root).await.unwrap();
         assert!(stats.sources.iter().any(|(n, _, _, _)| n == "repo"));
         let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
             .iter()
@@ -502,8 +532,8 @@ name = \"repo\"
         assert!(combined.contains("```rust"));
     }
 
-    #[test]
-    fn run_build_clones_and_folds_git_url_codebase() {
+    #[tokio::test]
+    async fn run_build_clones_and_folds_git_url_codebase() {
         use super::run_build;
         use std::fs;
         use std::process::Command;
@@ -536,7 +566,7 @@ name = \"repo\"
         )
         .unwrap();
 
-        let stats = run_build(&root).unwrap();
+        let stats = run_build(&root).await.unwrap();
         assert!(stats.sources.iter().any(|(n, _, _, _)| n == "remote"));
         // cache dir created
         assert!(root.join(".kirby-cache").is_dir());
@@ -545,5 +575,45 @@ name = \"repo\"
             .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
             .collect::<String>();
         assert!(combined.contains("```rust"));
+    }
+
+    #[tokio::test]
+    async fn run_build_fetches_and_folds_web_source() {
+        use super::run_build;
+        use std::fs;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let body = "<html><body><article><h1>Post</h1><p>A real blog paragraph with enough words to pass the longform minimum so it produces a training row here for sure yes.</p></article></body></html>";
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/html\r\n\r\n{}", body.len(), body);
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("kirby_build_web_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            format!("[[source]]\npath = \"http://127.0.0.1:{port}/\"\ntype = \"web\"\nname = \"blog\"\n"),
+        )
+        .unwrap();
+
+        let stats = run_build(&root).await.unwrap();
+        server.join().unwrap();
+        assert!(stats.sources.iter().any(|(n, _, _, _)| n == "blog"));
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        assert!(combined.contains("A real blog paragraph"));
     }
 }
