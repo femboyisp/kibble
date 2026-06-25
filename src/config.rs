@@ -33,6 +33,41 @@ pub struct NetworkConfig {
     pub proxy: Option<String>,
 }
 
+fn default_pack_name() -> String { "bundle".to_string() }
+fn default_pack_staging() -> String { "kaggle/dataset-staging".to_string() }
+fn default_pack_splits() -> Vec<String> { vec!["train".to_string(), "valid".to_string()] }
+fn default_pack_zip() -> String { "kaggle/dataset.zip".to_string() }
+
+#[derive(Debug, Deserialize)]
+pub struct PackInclude {
+    pub src: String,
+    pub dest: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct PackMetadata {
+    pub id: Option<String>,
+    pub title: Option<String>,
+    pub license: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PackConfig {
+    #[serde(default = "default_pack_name")]
+    pub name: String,
+    #[serde(default = "default_pack_staging")]
+    pub staging: String,
+    #[serde(default = "default_pack_splits")]
+    pub splits: Vec<String>,
+    #[serde(default = "default_pack_zip")]
+    pub zip: String,
+    pub readme: Option<String>,
+    #[serde(default)]
+    pub include: Vec<PackInclude>,
+    #[serde(default)]
+    pub metadata: PackMetadata,
+}
+
 fn default_data_root() -> String { "data".to_string() }
 fn default_dataset_dir() -> String { "data/datasets/unsloth".to_string() }
 
@@ -58,6 +93,8 @@ pub struct KirbyConfig {
     pub network: NetworkConfig,
     #[serde(default)]
     pub paths: PathsConfig,
+    #[serde(default)]
+    pub pack: Option<PackConfig>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -206,6 +243,39 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.paths.data_root, "corpus");
         assert_eq!(cfg.paths.dataset_dir, "out/ds");
+    }
+
+    #[test]
+    fn parses_pack_table() {
+        let toml = r#"
+            [pack]
+            name = "style-lora"
+            splits = ["train", "valid"]
+            zip = "out/bundle.zip"
+
+            [[pack.include]]
+            src = "kaggle/train_kaggle.py"
+            dest = "scripts/train_kaggle.py"
+
+            [pack.metadata]
+            id = "vxfemboy/lolimgay"
+            title = "lolimgay"
+            license = "other"
+        "#;
+        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        let pack = cfg.pack.unwrap();
+        assert_eq!(pack.name, "style-lora");
+        assert_eq!(pack.splits, vec!["train", "valid"]);
+        assert_eq!(pack.staging, "kaggle/dataset-staging"); // default
+        assert_eq!(pack.include.len(), 1);
+        assert_eq!(pack.include[0].dest, "scripts/train_kaggle.py");
+        assert_eq!(pack.metadata.id.as_deref(), Some("vxfemboy/lolimgay"));
+    }
+
+    #[test]
+    fn missing_pack_is_none() {
+        let cfg: KirbyConfig = toml::from_str("").unwrap();
+        assert!(cfg.pack.is_none());
     }
 
     #[test]
