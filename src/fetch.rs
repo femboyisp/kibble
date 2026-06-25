@@ -205,8 +205,7 @@ pub async fn fetch_hf_dataset(
     max_bytes: u64,
 ) -> std::io::Result<FetchResult> {
     // derive scheme://host base and the dataset id (everything after /datasets/)
-    let after_scheme = url.split_once("://").map(|(s, r)| (s, r)).unwrap_or(("https", url));
-    let (scheme, rest) = after_scheme;
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
     let host = rest.split('/').next().unwrap_or("");
     let base = format!("{scheme}://{host}");
     let id = rest
