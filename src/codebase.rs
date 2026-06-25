@@ -81,7 +81,6 @@ const SKIP_DIRS: &[&str] = &[
 
 pub struct CodebaseLoad {
     pub rows: Vec<(String, Row)>,
-    #[allow(dead_code)]
     pub files: usize,
 }
 
@@ -115,11 +114,11 @@ pub fn scan_codebase(source: &SourceConfig, root: &Path) -> std::io::Result<Code
     let mut rows: Vec<(String, Row)> = Vec::new();
     let mut file_count = 0usize;
     for path in files {
-        let rel_path = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = match path.strip_prefix(root) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let rel_path = rel.to_string_lossy().replace('\\', "/");
         let lang = lang_for_path(&rel_path);
         if lang.is_empty() {
             continue;
@@ -158,7 +157,9 @@ pub fn scan_codebase(source: &SourceConfig, root: &Path) -> std::io::Result<Code
             file_count += 1;
         }
     }
-    Ok(CodebaseLoad { rows, files: file_count })
+    let load = CodebaseLoad { rows, files: file_count };
+    eprintln!("kirby: scanned {} code files under {}", load.files, root.display());
+    Ok(load)
 }
 
 #[cfg(test)]
