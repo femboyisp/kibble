@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 mod clean;
+mod corpus;
 mod ingest;
 
 #[derive(Parser)]
