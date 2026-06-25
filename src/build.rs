@@ -38,7 +38,7 @@ fn collect_text_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) 
     }
     Ok(())
 }
-pub const MIN_LONGFORM_CHARS: usize = 80;
+pub const MIN_LONGFORM_CHARS: usize = 120;
 
 #[derive(Serialize)]
 pub struct Msg {
@@ -640,7 +640,7 @@ name = \"repo\"
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
         fs::create_dir_all(root.join("notes/sub")).unwrap();
-        let body = "This is a longform note with plenty of words so it comfortably exceeds the longform minimum and yields a row.";
+        let body = "This is a longform note with plenty of words so it comfortably exceeds the longform minimum of one hundred and twenty characters and reliably yields at least one training row.";
         fs::write(root.join("notes/a.md"), body).unwrap();
         fs::write(root.join("notes/sub/b.txt"), body).unwrap();
         fs::write(
