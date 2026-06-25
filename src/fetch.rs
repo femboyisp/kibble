@@ -130,7 +130,11 @@ pub struct FetchResult {
 fn filename_from_url(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let name = path.rsplit('/').next().unwrap_or("");
-    if name.is_empty() { "download".to_string() } else { name.to_string() }
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        "download".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 pub async fn fetch_http_file(
@@ -457,6 +461,15 @@ mod tests {
         assert_eq!(r.handler, "huggingface");
         assert!(r.files >= 1);
         assert_eq!(std::fs::read_to_string(dir.join("train.jsonl")).unwrap(), "{\"x\":1}\n");
+    }
+
+    #[test]
+    fn filename_from_url_rejects_traversal() {
+        assert_eq!(filename_from_url("http://h/a/.."), "download");
+        assert_eq!(filename_from_url("http://h/a/."), "download");
+        assert_eq!(filename_from_url("http://h/dir/"), "download");
+        assert_eq!(filename_from_url("http://h/notes.txt?v=1"), "notes.txt");
+        assert_eq!(filename_from_url("http://h/data/x.jsonl"), "x.jsonl");
     }
 
     #[tokio::test]
