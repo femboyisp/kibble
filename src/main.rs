@@ -12,6 +12,7 @@ mod clean;
 mod corpus;
 mod ingest;
 mod text;
+mod pack;
 
 #[derive(Parser)]
 #[command(name = "kirby", about = "Style-tuning data toolkit")]
@@ -26,6 +27,8 @@ enum Command {
     Clean,
     /// Build the training-dataset JSONL from ingested raw docs.
     Build,
+    /// Pack the build output into a Kaggle dataset bundle (reads [pack] in kirby.toml).
+    Pack,
     /// Ingest local sources (twitter, textfiles) into data/raw/me/.
     Ingest {
         /// Which source to ingest.
@@ -59,6 +62,9 @@ async fn main() {
             for (name, t, v, te) in &stats.sources {
                 println!("  source {name}: train {t} / valid {v} / test {te}");
             }
+        }
+        Command::Pack => {
+            pack::run_pack(std::path::Path::new(".")).expect("pack");
         }
         Command::Ingest { source } => {
             use std::path::Path;
