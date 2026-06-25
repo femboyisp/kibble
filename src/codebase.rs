@@ -72,7 +72,7 @@ pub fn format_code_block(code: &str, lang: &str, rel_path: &str) -> String {
 
 use crate::build::{Msg, Row};
 use crate::config::SourceConfig;
-use crate::text::{chunk_text, pick_template};
+use crate::text::{chunk_text_raw, pick_template};
 use std::path::Path;
 
 const SKIP_DIRS: &[&str] = &[
@@ -137,7 +137,7 @@ pub fn scan_codebase(source: &SourceConfig, root: &Path) -> std::io::Result<Code
         }
         let mut produced = false;
         let row_key_base = format!("{name}:{rel_path}");
-        for (i, chunk) in chunk_text(trimmed, MAX_CODE_CHUNK_CHARS).into_iter().enumerate() {
+        for (i, chunk) in chunk_text_raw(trimmed, MAX_CODE_CHUNK_CHARS).into_iter().enumerate() {
             if chunk.chars().count() < MIN_CODE_CHARS {
                 continue;
             }
