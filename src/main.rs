@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 mod clean;
 mod corpus;
 mod ingest;
+mod text;
 
 #[derive(Parser)]
 #[command(name = "kirby", about = "Style-tuning data toolkit")]
