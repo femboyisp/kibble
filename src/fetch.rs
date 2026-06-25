@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::path::Path;
+use scraper::{Html, Selector};
 
 pub async fn download_to_file(
     client: &reqwest::Client,
@@ -118,6 +119,76 @@ pub fn extract_archive(archive: &Path, dest: &Path) -> std::io::Result<usize> {
 fn is_archive(name: &str) -> bool {
     let n = name.to_lowercase();
     n.ends_with(".zip") || n.ends_with(".tar.gz") || n.ends_with(".tgz") || n.ends_with(".tar")
+}
+
+pub struct FetchResult {
+    pub handler: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+fn filename_from_url(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or("");
+    if name.is_empty() { "download".to_string() } else { name.to_string() }
+}
+
+pub async fn fetch_http_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    std::fs::create_dir_all(dest)?;
+    let name = filename_from_url(url);
+    let target = dest.join(&name);
+    let bytes = download_to_file(client, url, &target, max_bytes).await?;
+    if is_archive(&name) {
+        let n = extract_archive(&target, dest)?;
+        let _ = std::fs::remove_file(&target);
+        return Ok(FetchResult { handler: "http-archive".to_string(), files: n, bytes });
+    }
+    Ok(FetchResult { handler: "http-file".to_string(), files: 1, bytes })
+}
+
+pub async fn fetch_http_dir(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    std::fs::create_dir_all(dest)?;
+    let html = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("list failed for {url}: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("list read failed: {e}")))?;
+
+    let base = if url.ends_with('/') { url.to_string() } else { format!("{url}/") };
+    let sel = Selector::parse("a").unwrap();
+    let doc = Html::parse_document(&html);
+    let mut files = 0;
+    let mut bytes = 0u64;
+    for a in doc.select(&sel) {
+        let Some(href) = a.value().attr("href") else { continue };
+        // skip parent, absolute external, query/anchor, and directory links
+        if href.starts_with("..") || href.starts_with('?') || href.starts_with('#')
+            || href.starts_with('/') || href.contains("://") || href.ends_with('/')
+        {
+            continue;
+        }
+        let file_url = format!("{base}{href}");
+        let target = dest.join(filename_from_url(href));
+        match download_to_file(client, &file_url, &target, max_bytes).await {
+            Ok(n) => { files += 1; bytes += n; }
+            Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
+        }
+    }
+    Ok(FetchResult { handler: "http-dir".to_string(), files, bytes })
 }
 
 #[cfg(test)]
@@ -257,6 +328,51 @@ mod tests {
         let res = download_to_file(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10).await;
         assert!(res.is_err(), "oversized streaming download must return Err");
         assert!(!dest.exists(), "partial file must be removed");
+    }
+
+    #[tokio::test]
+    async fn http_file_downloads_and_names_from_url() {
+        let port = serve_once(b"filedata".to_vec(), true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_hf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = fetch_http_file(&client, &format!("http://127.0.0.1:{port}/data/notes.txt"), &dir, 1000).await.unwrap();
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(dir.join("notes.txt")).unwrap(), "filedata");
+    }
+
+    #[tokio::test]
+    async fn http_dir_crawls_links() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        // server answers the index with two <a href> links, then serves each file
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024];
+                    let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("GET / ") || req.contains("GET /index") {
+                        b"<html><body><a href=\"a.txt\">a</a><a href=\"../up\">up</a><a href=\"b.txt\">b</a></body></html>".to_vec()
+                    } else if req.contains("a.txt") {
+                        b"AAA".to_vec()
+                    } else {
+                        b"BBB".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_hd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = fetch_http_dir(&client, &format!("http://127.0.0.1:{port}/"), &dir, 1000).await.unwrap();
+        assert_eq!(r.files, 2); // a.txt + b.txt; ../up skipped
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "AAA");
     }
 
     #[tokio::test]
