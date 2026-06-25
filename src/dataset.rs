@@ -50,7 +50,10 @@ fn normalize_row(
         if !matches!(role, "system" | "user" | "assistant") {
             continue;
         }
-        let content = m.get("content").and_then(|c| c.as_str())?;
+        let content = match m.get("content").and_then(|c| c.as_str()) {
+            Some(s) => s,
+            None => continue,
+        };
         kept.push(Msg { role: role.to_string(), content: clean_text(content) });
     }
     if kept.is_empty() || kept.last().map(|m| m.role.as_str()) != Some("assistant") {
@@ -180,5 +183,25 @@ mod tests {
     #[test]
     fn missing_path_errors() {
         assert!(load_dataset_rows(&src("/no/such.jsonl", "d", None, None)).is_err());
+    }
+
+    #[test]
+    fn skips_non_string_content_turn_not_whole_row() {
+        let dir = std::env::temp_dir()
+            .join(format!("kirby_ds_nonstr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("d.jsonl");
+        // The system turn has array content — should be skipped, not abort the row
+        let line = r#"{"id":"m","messages":[{"role":"user","content":"hello"},{"role":"system","content":["multi","part"]},{"role":"assistant","content":"hi back"}]}"#;
+        fs::write(&p, line).unwrap();
+
+        let load = load_dataset_rows(&src(p.to_str().unwrap(), "ds", None, None)).unwrap();
+        assert_eq!(load.rows.len(), 1, "row should be kept");
+        assert_eq!(load.skipped, 0);
+        let (_, row) = &load.rows[0];
+        assert_eq!(row.messages.len(), 2, "only user + assistant kept");
+        assert_eq!(row.messages[0].role, "user");
+        assert_eq!(row.messages[1].role, "assistant");
     }
 }
