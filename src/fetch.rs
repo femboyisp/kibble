@@ -79,21 +79,20 @@ fn extract_zip(archive: &Path, dest: &Path) -> std::io::Result<usize> {
 
 fn extract_tar<R: std::io::Read>(reader: R, dest: &Path) -> std::io::Result<usize> {
     let mut archive = tar::Archive::new(reader);
+    archive.set_preserve_permissions(false);
     let mut count = 0;
     for entry in archive.entries()? {
         let mut entry = entry?;
+        let etype = entry.header().entry_type();
+        if etype.is_symlink() || etype.is_hard_link() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe tar link entry"));
+        }
         let path = entry.path()?.into_owned();
         if !is_safe_rel(&path) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe tar entry path"));
         }
-        let out = dest.join(&path);
-        if entry.header().entry_type().is_dir() {
-            std::fs::create_dir_all(&out)?;
-        } else {
-            if let Some(p) = out.parent() {
-                std::fs::create_dir_all(p)?;
-            }
-            entry.unpack(&out)?;
+        let is_file = etype.is_file();
+        if entry.unpack_in(dest)? && is_file {
             count += 1;
         }
     }
@@ -217,6 +216,47 @@ mod tests {
         let n = extract_archive(&tgz, &out).unwrap();
         assert_eq!(n, 1);
         assert_eq!(std::fs::read_to_string(out.join("dir/file.txt")).unwrap(), "tarred");
+    }
+
+    #[test]
+    fn rejects_tar_symlink_entry() {
+        let dir = std::env::temp_dir().join(format!("kirby_tarsym_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Build a .tar.gz with a symlink entry pointing outside dest
+        let tgz = dir.join("evil.tar.gz");
+        {
+            let f = std::fs::File::create(&tgz).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_link_name("../escape").unwrap();
+            header.set_cksum();
+            builder.append_data(&mut header, "evil", std::io::empty()).unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+
+        let out = dir.join("out");
+        let res = extract_archive(&tgz, &out);
+        assert!(res.is_err(), "symlink tar entry must be rejected");
+        let msg = res.unwrap_err().to_string();
+        assert!(msg.contains("unsafe tar link entry"), "unexpected error: {msg}");
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_via_stream() {
+        let port = serve_once(vec![b'x'; 100], false);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_dl_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("f.bin");
+        let res = download_to_file(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10).await;
+        assert!(res.is_err(), "oversized streaming download must return Err");
+        assert!(!dest.exists(), "partial file must be removed");
     }
 
     #[tokio::test]
