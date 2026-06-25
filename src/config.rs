@@ -13,6 +13,7 @@ pub struct SourceConfig {
     #[allow(dead_code)]
     pub role: Option<String>,
     pub preserve_code: Option<bool>,
+    pub refresh: Option<bool>,
 }
 
 impl SourceConfig {
@@ -72,6 +73,7 @@ fn default_eval_out() -> String { "eval/report".to_string() }
 fn default_anchors() -> usize { 4 }
 fn default_judge_weight() -> f64 { 0.7 }
 fn default_judge_backend() -> String { "anthropic".to_string() }
+fn default_reference_max() -> usize { 2000 }
 
 #[derive(Debug, Deserialize)]
 pub struct GenerateConfig {
@@ -99,6 +101,8 @@ pub struct EvalConfig {
     pub anchors: usize,
     #[serde(default = "default_judge_weight")]
     pub judge_weight: f64,
+    #[serde(default = "default_reference_max")]
+    pub reference_max: usize,
     #[serde(default)]
     pub generate: Option<GenerateConfig>,
     pub judge: JudgeConfig,
@@ -333,6 +337,7 @@ mod tests {
         assert_eq!(e.prompts, "eval/prompts.json");
         assert_eq!(e.out, "eval/report"); // default
         assert_eq!(e.anchors, 4); // default
+        assert_eq!(e.reference_max, 2000); // default
         assert!((e.judge_weight - 0.7).abs() < 1e-9); // default
         assert_eq!(e.judge.backend, "anthropic");
         assert!(e.generate.is_none());

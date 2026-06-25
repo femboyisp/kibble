@@ -216,8 +216,14 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 let lower = source.path.to_lowercase();
                 let scan_dir = if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://") {
                     let dest = repo_root.join(".kirby-cache").join(cache_slug(&source.path));
+                    let cached = dest.exists();
                     clone_repo(&source.path, &dest, proxy.as_deref())
                         .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
+                    // refresh = true updates an already-cached clone via git pull.
+                    if cached && source.refresh.unwrap_or(false) {
+                        crate::git::pull_repo(&dest, proxy.as_deref())
+                            .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
+                    }
                     dest
                 } else {
                     let p = std::path::Path::new(&source.path);

@@ -242,7 +242,7 @@ pub async fn run_eval(repo_root: &Path) -> std::io::Result<EvalSummary> {
         load_samples(&repo_root.join(&eval.samples))?
     };
 
-    let reference = load_reference(&repo_root.join(&eval.reference), 1000)?;
+    let reference = load_reference(&repo_root.join(&eval.reference), eval.reference_max)?;
     let ref_profile = reference_profile(&reference);
     let anchors: Vec<String> = reference.iter().take(eval.anchors).cloned().collect();
     let judge_key = env_key(&eval.judge.backend);
@@ -373,19 +373,20 @@ pub async fn judge_sample(
     completion: &str,
 ) -> std::io::Result<JudgeScores> {
     let prompt = build_judge_prompt(anchors, completion);
-    let (url, body, req) = if judge.backend == "openai" {
+    // Only attach an auth header when a key is present, so local OpenAI-compatible
+    // endpoints (vLLM/Ollama) that need no key aren't sent an empty credential.
+    let (body, req) = if judge.backend == "openai" {
         let base = if judge.base_url.is_empty() { "https://api.openai.com" } else { &judge.base_url };
         let body = serde_json::json!({
             "model": judge.model,
             "messages": [{ "role": "user", "content": prompt }],
         })
         .to_string();
-        (
-            format!("{base}/chat/completions"),
-            body.clone(),
-            client.post(format!("{base}/chat/completions"))
-                .header("authorization", format!("Bearer {api_key}")),
-        )
+        let mut req = client.post(format!("{base}/chat/completions"));
+        if !api_key.is_empty() {
+            req = req.header("authorization", format!("Bearer {api_key}"));
+        }
+        (body, req)
     } else {
         let base = if judge.base_url.is_empty() { "https://api.anthropic.com" } else { &judge.base_url };
         let body = serde_json::json!({
@@ -394,15 +395,12 @@ pub async fn judge_sample(
             "messages": [{ "role": "user", "content": prompt }],
         })
         .to_string();
-        (
-            format!("{base}/v1/messages"),
-            body.clone(),
-            client.post(format!("{base}/v1/messages"))
-                .header("x-api-key", api_key)
-                .header("anthropic-version", "2023-06-01"),
-        )
+        let mut req = client.post(format!("{base}/v1/messages")).header("anthropic-version", "2023-06-01");
+        if !api_key.is_empty() {
+            req = req.header("x-api-key", api_key);
+        }
+        (body, req)
     };
-    let _ = url;
 
     let text = req
         .header("content-type", "application/json")
@@ -458,10 +456,13 @@ pub async fn generate_completion(
         "messages": [{ "role": "user", "content": prompt }],
     })
     .to_string();
-    let text = client
+    let mut req = client
         .post(format!("{}/chat/completions", gen.base_url))
-        .header("authorization", format!("Bearer {api_key}"))
-        .header("content-type", "application/json")
+        .header("content-type", "application/json");
+    if !api_key.is_empty() {
+        req = req.header("authorization", format!("Bearer {api_key}"));
+    }
+    let text = req
         .body(body)
         .send()
         .await
@@ -599,6 +600,35 @@ mod tests {
         assert_eq!(scores.overall, 4);
         assert_eq!(scores.humor, 5);
         assert_eq!(scores.rationale, "good");
+    }
+
+    #[tokio::test]
+    async fn judge_sends_no_auth_header_when_key_empty() {
+        use crate::config::JudgeConfig;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let cap = captured.clone();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 2048];
+                let n = s.read(&mut b).unwrap_or(0);
+                *cap.lock().unwrap() = String::from_utf8_lossy(&b[..n]).to_lowercase();
+                let judge = r#"{\"overall\":3,\"cadence\":3,\"openings_closings\":3,\"humor\":3,\"structure\":3,\"no_corporate_filler\":3,\"rationale\":\"\"}"#;
+                let body = format!("{{\"choices\":[{{\"message\":{{\"content\":\"{judge}\"}}}}]}}");
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let judge = JudgeConfig { backend: "openai".into(), model: "m".into(), base_url: format!("http://127.0.0.1:{port}") };
+        let _ = judge_sample(&client, &judge, "", &["a".to_string()], "c").await.unwrap();
+        server.join().unwrap();
+        let req = captured.lock().unwrap().clone();
+        assert!(!req.contains("authorization"), "no auth header when key empty; got: {req}");
     }
 
     #[tokio::test]
