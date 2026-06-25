@@ -204,6 +204,130 @@ pub fn heuristic_score(p: &VoiceProfile, r: &RefProfile) -> f64 {
     (-(total_z / counted)).exp()
 }
 
+use crate::config::JudgeConfig;
+
+pub struct JudgeScores {
+    pub cadence: u8,
+    pub openings_closings: u8,
+    pub humor: u8,
+    pub structure: u8,
+    pub no_corporate_filler: u8,
+    pub overall: u8,
+    pub rationale: String,
+}
+
+pub fn build_judge_prompt(anchors: &[String], completion: &str) -> String {
+    let mut s = String::new();
+    s.push_str("You are scoring how well a piece of writing matches an author's voice.\n");
+    s.push_str("Here are real samples of the author's actual voice:\n\n");
+    for (i, a) in anchors.iter().enumerate() {
+        s.push_str(&format!("--- sample {} ---\n{}\n\n", i + 1, a));
+    }
+    s.push_str("Now score THIS candidate completion against that voice:\n\n");
+    s.push_str(&format!("--- candidate ---\n{completion}\n\n"));
+    s.push_str(
+        "Return ONLY a JSON object with integer 1-5 fields: cadence, openings_closings, \
+         humor, structure, no_corporate_filler, overall, and a short string field rationale. \
+         No prose outside the JSON.",
+    );
+    s
+}
+
+pub fn extract_json(text: &str) -> Option<serde_json::Value> {
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    serde_json::from_str(&text[start..=end]).ok()
+}
+
+fn dim(v: &serde_json::Value, key: &str) -> u8 {
+    v.get(key).and_then(|x| x.as_i64()).unwrap_or(0).clamp(0, 5) as u8
+}
+
+pub async fn judge_sample(
+    client: &reqwest::Client,
+    judge: &JudgeConfig,
+    api_key: &str,
+    anchors: &[String],
+    completion: &str,
+) -> std::io::Result<JudgeScores> {
+    let prompt = build_judge_prompt(anchors, completion);
+    let (url, body, req) = if judge.backend == "openai" {
+        let base = if judge.base_url.is_empty() { "https://api.openai.com" } else { &judge.base_url };
+        let body = serde_json::json!({
+            "model": judge.model,
+            "messages": [{ "role": "user", "content": prompt }],
+        })
+        .to_string();
+        (
+            format!("{base}/chat/completions"),
+            body.clone(),
+            client.post(format!("{base}/chat/completions"))
+                .header("authorization", format!("Bearer {api_key}")),
+        )
+    } else {
+        let base = if judge.base_url.is_empty() { "https://api.anthropic.com" } else { &judge.base_url };
+        let body = serde_json::json!({
+            "model": judge.model,
+            "max_tokens": 1024,
+            "messages": [{ "role": "user", "content": prompt }],
+        })
+        .to_string();
+        (
+            format!("{base}/v1/messages"),
+            body.clone(),
+            client.post(format!("{base}/v1/messages"))
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01"),
+        )
+    };
+    let _ = url;
+
+    let text = req
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("judge request failed: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("judge read failed: {e}")))?;
+
+    let resp: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    // pull the model's content string out of either shape
+    let content = resp
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .or_else(|| {
+            resp.get("content")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("text"))
+                .and_then(|t| t.as_str())
+        })
+        .unwrap_or(&text);
+
+    let obj = extract_json(content).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "judge returned no JSON")
+    })?;
+
+    Ok(JudgeScores {
+        cadence: dim(&obj, "cadence"),
+        openings_closings: dim(&obj, "openings_closings"),
+        humor: dim(&obj, "humor"),
+        structure: dim(&obj, "structure"),
+        no_corporate_filler: dim(&obj, "no_corporate_filler"),
+        overall: dim(&obj, "overall"),
+        rationale: obj.get("rationale").and_then(|r| r.as_str()).unwrap_or("").to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +402,48 @@ mod tests {
         let formal = profile("Furthermore, the aforementioned enterprise-grade synergistic paradigm necessitates comprehensive stakeholder alignment across all organizational verticals, ensuring holistic value delivery.");
         let casual = profile("short note. lowercase, terse.");
         assert!(heuristic_score(&formal, &r) < heuristic_score(&casual, &r));
+    }
+
+    #[test]
+    fn extract_json_from_prose() {
+        let v = extract_json("sure! {\"overall\": 4} hope that helps").unwrap();
+        assert_eq!(v.get("overall").unwrap().as_i64(), Some(4));
+    }
+
+    #[tokio::test]
+    async fn judge_openai_backend_parses_scores() {
+        use crate::config::JudgeConfig;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 2048];
+                let _ = s.read(&mut b);
+                // OpenAI chat shape with a JSON judge object in the content
+                let judge = r#"{\"cadence\":4,\"openings_closings\":3,\"humor\":5,\"structure\":4,\"no_corporate_filler\":5,\"overall\":4,\"rationale\":\"good\"}"#;
+                let body = format!("{{\"choices\":[{{\"message\":{{\"content\":\"{judge}\"}}}}]}}");
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+            }
+        });
+
+        let client = crate::net::build_client(None).unwrap();
+        let judge = JudgeConfig {
+            backend: "openai".into(),
+            model: "m".into(),
+            base_url: format!("http://127.0.0.1:{port}"),
+        };
+        let scores = judge_sample(&client, &judge, "k", &["anchor".to_string()], "completion")
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(scores.overall, 4);
+        assert_eq!(scores.humor, 5);
+        assert_eq!(scores.rationale, "good");
     }
 
     #[test]
