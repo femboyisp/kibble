@@ -204,7 +204,7 @@ pub fn heuristic_score(p: &VoiceProfile, r: &RefProfile) -> f64 {
     (-(total_z / counted)).exp()
 }
 
-use crate::config::JudgeConfig;
+use crate::config::{GenerateConfig, JudgeConfig};
 
 pub struct JudgeScores {
     pub cadence: u8,
@@ -328,6 +328,42 @@ pub async fn judge_sample(
     })
 }
 
+pub async fn generate_completion(
+    client: &reqwest::Client,
+    gen: &GenerateConfig,
+    api_key: &str,
+    prompt: &str,
+) -> std::io::Result<String> {
+    let body = serde_json::json!({
+        "model": gen.model,
+        "messages": [{ "role": "user", "content": prompt }],
+    })
+    .to_string();
+    let text = client
+        .post(format!("{}/chat/completions", gen.base_url))
+        .header("authorization", format!("Bearer {api_key}"))
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("generate request failed: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("generate read failed: {e}")))?;
+    let resp: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let content = resp
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +480,32 @@ mod tests {
         assert_eq!(scores.overall, 4);
         assert_eq!(scores.humor, 5);
         assert_eq!(scores.rationale, "good");
+    }
+
+    #[tokio::test]
+    async fn generate_completion_calls_openai_endpoint() {
+        use crate::config::GenerateConfig;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 2048];
+                let _ = s.read(&mut b);
+                let body = r#"{"choices":[{"message":{"content":"generated text"}}]}"#;
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+            }
+        });
+
+        let client = crate::net::build_client(None).unwrap();
+        let gen = GenerateConfig { base_url: format!("http://127.0.0.1:{port}"), model: "m".into() };
+        let out = generate_completion(&client, &gen, "k", "write something").await.unwrap();
+        server.join().unwrap();
+        assert_eq!(out, "generated text");
     }
 
     #[test]
