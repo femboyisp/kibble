@@ -301,11 +301,36 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 source_stats.push((name.clone(), t, v, te));
                 source_meta.push((name, dir.display().to_string(), 0));
             }
-            other => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    format!("source '{}' has type {other:?}, not supported until phase 2.5b/2.5c", source.source_name()),
-                ));
+            SourceType::Blog => {
+                let file = {
+                    let p = std::path::Path::new(&source.path);
+                    if p.is_absolute() { p.to_path_buf() } else { repo_root.join(p) }
+                };
+                let html = std::fs::read_to_string(&file).map_err(|e| {
+                    std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name()))
+                })?;
+                let text = crate::web::extract_main_text(&html);
+                let name = source.source_name();
+                let doc = crate::corpus::Document {
+                    doc_id: format!("{name}:{}", crate::git::cache_slug(&source.path)),
+                    text,
+                    source: name.clone(),
+                    title: name.clone(),
+                    is_reference: false,
+                };
+                let rows = doc_to_rows(&doc);
+                let n_rows = rows.len();
+                for row in rows {
+                    rows_with_id.push((doc.doc_id.clone(), row));
+                }
+                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
+                match crate::text::split_bucket(&doc.doc_id) {
+                    b if b < 78 => t = n_rows,
+                    b if b < 90 => v = n_rows,
+                    _ => te = n_rows,
+                }
+                source_stats.push((name.clone(), t, v, te));
+                source_meta.push((name, file.display().to_string(), 0));
             }
         }
     }
@@ -480,14 +505,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_build_errors_on_unsupported_source_type() {
+    async fn run_build_errors_on_missing_blog_file() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_unsup_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kirby_build_missblog_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
-        fs::write(root.join("kirby.toml"), "[[source]]\npath = \"page.html\"\n").unwrap();
+        fs::write(root.join("kirby.toml"), "[[source]]\npath = \"nope.html\"\n").unwrap();
         assert!(run_build(&root).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn run_build_folds_blog_html_file() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_blog_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        let html = "<html><body><article><h1>Post</h1><p>A saved blog paragraph long enough to comfortably clear the longform minimum and make a training row here today right now.</p></article></body></html>";
+        fs::write(root.join("post.html"), html).unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]\npath = \"post.html\"\nname = \"saved\"\n",
+        )
+        .unwrap();
+
+        let stats = run_build(&root).await.unwrap();
+        assert!(stats.sources.iter().any(|(n, _, _, _)| n == "saved"));
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        assert!(combined.contains("saved blog paragraph"));
     }
 
     #[tokio::test]
