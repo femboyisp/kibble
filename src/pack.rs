@@ -1,5 +1,61 @@
-use crate::config::{PackConfig, PathsConfig};
+use crate::config::{load_config, PackConfig, PathsConfig};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    base: &Path,
+    dir: &Path,
+    opts: zip::write::SimpleFileOptions,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+        if path.is_dir() {
+            zip.add_directory(format!("{rel}/"), opts)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            add_dir_to_zip(zip, base, &path, opts)?;
+        } else {
+            zip.start_file(rel, opts).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let bytes = std::fs::read(&path)?;
+            zip.write_all(&bytes)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn zip_dir(src_dir: &Path, zip_path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = zip_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::create(zip_path)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    // Entries are prefixed with the bundle dir's own name so the archive contains <name>/...
+    let base = src_dir.parent().unwrap_or(src_dir);
+    add_dir_to_zip(&mut zip, base, src_dir, opts)?;
+    zip.finish().map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(())
+}
+
+pub fn run_pack(repo_root: &Path) -> std::io::Result<()> {
+    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let pack = cfg.pack.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no [pack] table in kirby.toml — see the Kaggle runbook",
+        )
+    })?;
+    let bundle = stage_bundle(repo_root, &cfg.paths, &pack)?;
+    let zip_path = repo_root.join(&pack.zip);
+    zip_dir(&bundle, &zip_path)?;
+    println!("Packed bundle: {}", bundle.display());
+    println!("Zip: {}", zip_path.display());
+    println!("Upload: kaggle datasets version -p {} -m \"refresh\"", repo_root.join(&pack.staging).display());
+    println!("Then run the training notebook on Kaggle and download the adapter.");
+    Ok(())
+}
 
 fn copy_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
     if src.is_dir() {
@@ -128,6 +184,29 @@ mod tests {
             zip: "z.zip".into(), readme: None, include: vec![], metadata: Default::default(),
         };
         assert!(stage_bundle(&root, &paths(), &pack).is_err());
+    }
+
+    #[test]
+    fn zip_dir_creates_archive_with_entries() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_zip_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("bundle");
+        fs::create_dir_all(src.join("full")).unwrap();
+        fs::write(src.join("full/train.jsonl"), "{}\n").unwrap();
+        fs::write(src.join("README.txt"), "hi").unwrap();
+        let zip_path = root.join("out.zip");
+
+        super::zip_dir(&src, &zip_path).unwrap();
+        assert!(zip_path.is_file());
+        // re-open and check an entry exists
+        let file = fs::File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n.ends_with("full/train.jsonl")));
+        assert!(names.iter().any(|n| n.ends_with("README.txt")));
     }
 
     #[test]
