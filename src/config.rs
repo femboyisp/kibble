@@ -77,7 +77,7 @@ pub fn detect_type(path: &str, explicit: Option<&str>) -> SourceType {
     }
     let lower = path.to_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        if is_github_host(&lower) {
+        if is_github_host(path) {
             return SourceType::Codebase;
         }
         return SourceType::Web;
