@@ -68,6 +68,42 @@ pub struct PackConfig {
     pub metadata: PackMetadata,
 }
 
+fn default_eval_out() -> String { "eval/report".to_string() }
+fn default_anchors() -> usize { 4 }
+fn default_judge_weight() -> f64 { 0.7 }
+fn default_judge_backend() -> String { "anthropic".to_string() }
+
+#[derive(Debug, Deserialize)]
+pub struct GenerateConfig {
+    pub base_url: String,
+    pub model: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JudgeConfig {
+    #[serde(default = "default_judge_backend")]
+    pub backend: String,
+    pub model: String,
+    #[serde(default)]
+    pub base_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EvalConfig {
+    pub prompts: String,
+    pub samples: String,
+    pub reference: String,
+    #[serde(default = "default_eval_out")]
+    pub out: String,
+    #[serde(default = "default_anchors")]
+    pub anchors: usize,
+    #[serde(default = "default_judge_weight")]
+    pub judge_weight: f64,
+    #[serde(default)]
+    pub generate: Option<GenerateConfig>,
+    pub judge: JudgeConfig,
+}
+
 fn default_data_root() -> String { "data".to_string() }
 fn default_dataset_dir() -> String { "data/datasets/unsloth".to_string() }
 
@@ -95,6 +131,8 @@ pub struct KirbyConfig {
     pub paths: PathsConfig,
     #[serde(default)]
     pub pack: Option<PackConfig>,
+    #[serde(default)]
+    pub eval: Option<EvalConfig>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -276,6 +314,28 @@ mod tests {
     fn missing_pack_is_none() {
         let cfg: KirbyConfig = toml::from_str("").unwrap();
         assert!(cfg.pack.is_none());
+    }
+
+    #[test]
+    fn parses_eval_table() {
+        let toml = r#"
+            [eval]
+            prompts = "eval/prompts.json"
+            samples = "eval/samples.jsonl"
+            reference = "data/datasets/unsloth/test.jsonl"
+
+            [eval.judge]
+            backend = "anthropic"
+            model = "claude-sonnet-4-6"
+        "#;
+        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        let e = cfg.eval.unwrap();
+        assert_eq!(e.prompts, "eval/prompts.json");
+        assert_eq!(e.out, "eval/report"); // default
+        assert_eq!(e.anchors, 4); // default
+        assert!((e.judge_weight - 0.7).abs() < 1e-9); // default
+        assert_eq!(e.judge.backend, "anthropic");
+        assert!(e.generate.is_none());
     }
 
     #[test]

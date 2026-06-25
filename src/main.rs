@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod eval;
 mod web;
 mod git;
 mod codebase;
@@ -29,6 +30,8 @@ enum Command {
     Build,
     /// Pack the build output into a Kaggle dataset bundle (reads [pack] in kirby.toml).
     Pack,
+    /// Score a trained adapter's voice fidelity (reads [eval] in kirby.toml).
+    Eval,
     /// Ingest local sources (twitter, textfiles) into data/raw/me/.
     Ingest {
         /// Which source to ingest.
@@ -65,6 +68,13 @@ async fn main() {
         }
         Command::Pack => {
             pack::run_pack(std::path::Path::new(".")).expect("pack");
+        }
+        Command::Eval => {
+            let s = eval::run_eval(std::path::Path::new(".")).await.expect("eval");
+            println!(
+                "Eval complete: {} samples, {} judge-scored, mean voice-fidelity {:.3}",
+                s.n_total, s.n_judge_scored, s.mean_blended
+            );
         }
         Command::Ingest { source } => {
             use std::path::Path;
