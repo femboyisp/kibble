@@ -1,6 +1,6 @@
 use crate::clean::clean_text;
 use md5::{Digest as Md5Digest, Md5};
-use sha2::{Digest as Sha2Digest, Sha256};
+use sha2::Sha256;
 
 #[cfg(test)]
 mod tests {
@@ -57,7 +57,7 @@ pub fn topic_from_title(title: &str) -> String {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(title);
-    let replaced = stem.replace('_', " ").replace('-', " ");
+    let replaced = stem.replace(['_', '-'], " ");
     let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
     let base = if collapsed.chars().count() > 120 {
         let truncated: String = collapsed.chars().take(117).collect();

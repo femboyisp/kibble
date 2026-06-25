@@ -44,8 +44,8 @@ fn make_row(user: String, assistant: String) -> Row {
     }
 }
 
-pub fn doc_to_rows(doc: &Document, role: &str) -> Vec<Row> {
-    let templates: &[&str] = if role == "reference" {
+pub fn doc_to_rows(doc: &Document) -> Vec<Row> {
+    let templates: &[&str] = if doc.is_reference {
         REFERENCE_USER_TEMPLATES
     } else {
         USER_PROMPT_TEMPLATES
@@ -55,7 +55,7 @@ pub fn doc_to_rows(doc: &Document, role: &str) -> Vec<Row> {
         if doc.text.chars().count() < 20 {
             return vec![];
         }
-        let topic: String = doc.text.chars().take(200).collect();
+        let topic: String = doc.text.chars().take(200).collect::<String>().replace('\n', " ");
         let user = pick_template(&doc.doc_id, 0, templates).replace("{topic}", &topic);
         return vec![make_row(user, doc.text.clone())];
     }
@@ -143,7 +143,7 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let mut entries: Vec<CatalogEntry> = Vec::new();
     for doc in &docs {
         let entry = classify(doc, &taxonomy, &overrides);
-        for row in doc_to_rows(doc, &entry.role) {
+        for row in doc_to_rows(doc) {
             rows_with_id.push((doc.doc_id.clone(), row));
         }
         entries.push(entry);
@@ -200,7 +200,7 @@ fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()
             "role": e.role, "topics": e.topics, "lora_bucket": e.lora_bucket,
             "rag": e.rag, "is_reference": e.is_reference, "chars": e.chars,
         });
-        docs_jsonl.push_str(&serde_json::to_string(&row).unwrap());
+        docs_jsonl.push_str(&serde_json::to_string(&row).expect("serialize catalog row"));
         docs_jsonl.push('\n');
     }
     std::fs::write(cat_dir.join("documents.jsonl"), docs_jsonl)?;
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn twitter_makes_one_row_with_system_user_assistant() {
-        let rows = doc_to_rows(&doc("twitter", "this is a long enough tweet body"), "style");
+        let rows = doc_to_rows(&doc("twitter", "this is a long enough tweet body"));
         assert_eq!(rows.len(), 1);
         let m = &rows[0].messages;
         assert_eq!(m.len(), 3);
@@ -242,14 +242,14 @@ mod tests {
 
     #[test]
     fn short_twitter_is_skipped() {
-        let rows = doc_to_rows(&doc("twitter", "too short"), "style");
+        let rows = doc_to_rows(&doc("twitter", "too short"));
         assert!(rows.is_empty());
     }
 
     #[test]
     fn reference_uses_reference_templates() {
         let long = "word ".repeat(40); // > 120 chars
-        let rows = doc_to_rows(&doc("textfile", &long), "reference");
+        let rows = doc_to_rows(&doc("textfile", &long));
         assert_eq!(rows.len(), 1);
         // user content must come from a REFERENCE template (contains "textfile voice" or "BBS")
         let u = &rows[0].messages[1].content;
@@ -267,7 +267,7 @@ mod tests {
     fn run_build_writes_outputs_and_cleans_content() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join("kirby_build_it");
+        let root = std::env::temp_dir().join(format!("kirby_build_it_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me/twitter")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();

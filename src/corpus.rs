@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn loads_docs_with_source_and_reference_flags() {
-        let dir = std::env::temp_dir().join("kirby_corpus_test");
+        let dir = std::env::temp_dir().join(format!("kirby_corpus_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let raw = dir.join("raw");
         fs::create_dir_all(raw.join("twitter")).unwrap();
