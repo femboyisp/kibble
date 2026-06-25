@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod catalog;
 mod clean;
 mod corpus;
 mod ingest;
