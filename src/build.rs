@@ -26,7 +26,19 @@ pub const REFERENCE_USER_TEMPLATES: &[&str] = &[
 ];
 
 pub const MAX_CHUNK_CHARS: usize = 3500;
-pub const MIN_LONGFORM_CHARS: usize = 120;
+
+fn collect_text_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_text_files(&path, out)?;
+        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("txt") | Some("md")) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+pub const MIN_LONGFORM_CHARS: usize = 80;
 
 #[derive(Serialize)]
 pub struct Msg {
@@ -246,6 +258,48 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 }
                 source_stats.push((name.clone(), t, v, te));
                 source_meta.push((name, source.path.clone(), 0));
+            }
+            SourceType::Files => {
+                let dir = {
+                    let p = std::path::Path::new(&source.path);
+                    if p.is_absolute() { p.to_path_buf() } else { repo_root.join(p) }
+                };
+                if !dir.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("source '{}': not a directory: {}", source.source_name(), dir.display()),
+                    ));
+                }
+                let name = source.source_name();
+                let mut paths = Vec::new();
+                collect_text_files(&dir, &mut paths)?;
+                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
+                for path in paths {
+                    let rel = path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                    let text = match std::fs::read_to_string(&path) {
+                        Ok(s) => s,
+                        Err(e) => { eprintln!("kirby: skipping {}: {e}", path.display()); continue; }
+                    };
+                    if text.trim().is_empty() { continue; }
+                    let doc = crate::corpus::Document {
+                        doc_id: format!("{name}:{rel}"),
+                        text,
+                        source: name.clone(),
+                        title: rel.clone(),
+                        is_reference: false,
+                    };
+                    let bucket = crate::text::split_bucket(&doc.doc_id);
+                    for row in doc_to_rows(&doc) {
+                        match bucket {
+                            b if b < 78 => t += 1,
+                            b if b < 90 => v += 1,
+                            _ => te += 1,
+                        }
+                        rows_with_id.push((doc.doc_id.clone(), row));
+                    }
+                }
+                source_stats.push((name.clone(), t, v, te));
+                source_meta.push((name, dir.display().to_string(), 0));
             }
             other => {
                 return Err(std::io::Error::new(
@@ -575,6 +629,33 @@ name = \"repo\"
             .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
             .collect::<String>();
         assert!(combined.contains("```rust"));
+    }
+
+    #[tokio::test]
+    async fn run_build_folds_files_source() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_files_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::create_dir_all(root.join("notes/sub")).unwrap();
+        let body = "This is a longform note with plenty of words so it comfortably exceeds the longform minimum and yields a row.";
+        fs::write(root.join("notes/a.md"), body).unwrap();
+        fs::write(root.join("notes/sub/b.txt"), body).unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n",
+        )
+        .unwrap();
+
+        let stats = run_build(&root).await.unwrap();
+        assert!(stats.sources.iter().any(|(n, _, _, _)| n == "notes"));
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        assert!(combined.contains("longform note"));
     }
 
     #[tokio::test]
