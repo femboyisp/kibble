@@ -262,6 +262,25 @@ mod tests {
     }
 
     #[test]
+    fn discriminates_with_varied_reference_corpus() {
+        // A realistic reference corpus has natural variance, so this exercises the
+        // std>1e-6 z-score path (the other heuristic tests use a degenerate identical corpus).
+        let corpus: Vec<String> = vec![
+            "i write lowercase. terse stuff.".to_string(),
+            "short note here. yeah ok.".to_string(),
+            "another quick one. brief, done.".to_string(),
+            "no caps for me. just plain.".to_string(),
+            "lowercase always — quick hits.".to_string(),
+        ];
+        let r = reference_profile(&corpus);
+        // confirm at least one metric actually has non-trivial reference variance
+        assert!(r.std.iter().any(|s| *s > 1e-6), "fixture must have variance");
+        let formal = profile("Furthermore, the aforementioned enterprise-grade synergistic paradigm necessitates comprehensive stakeholder alignment across all organizational verticals, ensuring holistic value delivery.");
+        let casual = profile("short note. lowercase, terse.");
+        assert!(heuristic_score(&formal, &r) < heuristic_score(&casual, &r));
+    }
+
+    #[test]
     fn loads_reference_skips_mythos() {
         let dir = std::env::temp_dir().join(format!("kirby_ev_r_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
