@@ -159,5 +159,3 @@ mod tests {
         assert!(matches!(detect_type(dir.to_str().unwrap(), None), SourceType::Codebase));
     }
 }
-
-// TEMP: will be replaced by proper edit
