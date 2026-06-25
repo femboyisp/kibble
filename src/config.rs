@@ -1,0 +1,136 @@
+use serde::Deserialize;
+use std::path::Path;
+
+#[derive(Debug, Deserialize)]
+pub struct SourceConfig {
+    pub path: String,
+    #[serde(rename = "type")]
+    pub r#type: Option<String>,
+    pub name: Option<String>,
+    pub max_rows: Option<usize>,
+    pub system_prompt: Option<String>,
+    pub user_prefix: Option<String>,
+    pub role: Option<String>,
+}
+
+impl SourceConfig {
+    pub fn source_name(&self) -> String {
+        if let Some(n) = &self.name {
+            return n.clone();
+        }
+        Path::new(&self.path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| self.path.clone())
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct NetworkConfig {
+    pub proxy: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct KirbyConfig {
+    #[serde(default)]
+    pub source: Vec<SourceConfig>,
+    #[serde(default)]
+    pub network: NetworkConfig,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum SourceType {
+    Dataset,
+    Codebase,
+    Web,
+    Blog,
+    Files,
+}
+
+pub fn detect_type(path: &str, explicit: Option<&str>) -> SourceType {
+    if let Some(t) = explicit {
+        return match t.to_lowercase().as_str() {
+            "dataset" => SourceType::Dataset,
+            "codebase" => SourceType::Codebase,
+            "web" => SourceType::Web,
+            "blog" => SourceType::Blog,
+            _ => SourceType::Files,
+        };
+    }
+    let lower = path.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if lower.contains("github.com") {
+            return SourceType::Codebase;
+        }
+        return SourceType::Web;
+    }
+    if lower.ends_with(".jsonl") {
+        return SourceType::Dataset;
+    }
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        return SourceType::Blog;
+    }
+    let p = Path::new(path);
+    if p.is_dir() {
+        if p.join(".git").exists() {
+            return SourceType::Codebase;
+        }
+        return SourceType::Files;
+    }
+    SourceType::Files
+}
+
+pub fn load_config(path: &Path) -> KirbyConfig {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| toml::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_types_from_path() {
+        assert!(matches!(detect_type("https://github.com/u/r", None), SourceType::Codebase));
+        assert!(matches!(detect_type("https://example.com/post", None), SourceType::Web));
+        assert!(matches!(detect_type("data/x.jsonl", None), SourceType::Dataset));
+        assert!(matches!(detect_type("page.html", None), SourceType::Blog));
+    }
+
+    #[test]
+    fn explicit_type_overrides() {
+        assert!(matches!(detect_type("https://example.com/x", Some("dataset")), SourceType::Dataset));
+    }
+
+    #[test]
+    fn parses_toml_sources_and_network() {
+        let toml = r#"
+            [[source]]
+            path = "a.jsonl"
+            name = "mythos"
+            max_rows = 5
+
+            [[source]]
+            path = "https://github.com/u/r"
+
+            [network]
+            proxy = "socks5://127.0.0.1:9050"
+        "#;
+        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.source.len(), 2);
+        assert_eq!(cfg.source[0].source_name(), "mythos");
+        assert_eq!(cfg.source[0].max_rows, Some(5));
+        // default name derives from path stem
+        assert_eq!(cfg.source[1].source_name(), "r");
+        assert_eq!(cfg.network.proxy.as_deref(), Some("socks5://127.0.0.1:9050"));
+    }
+
+    #[test]
+    fn missing_config_is_default() {
+        let cfg = load_config(Path::new("/no/such/kirby.toml"));
+        assert!(cfg.source.is_empty());
+    }
+}
