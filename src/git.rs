@@ -18,6 +18,24 @@ pub fn cache_slug(url: &str) -> String {
         .collect()
 }
 
+/// Update an existing clone via `git pull --ff-only`, through the configured proxy.
+pub fn pull_repo(dest: &Path, proxy: Option<&str>) -> std::io::Result<()> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dest).args(["pull", "--ff-only"]);
+    for (k, v) in proxy_env(proxy) {
+        cmd.env(k, v);
+    }
+    let output = cmd.output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "git pull failed in {}: {}",
+            dest.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 /// Clone a git repository into `dest`.
 ///
 /// When `proxy` is `None`, the git child process inherits the ambient
@@ -89,6 +107,35 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidInput);
         assert!(!dest.exists(), "dest must not be created for rejected url");
+    }
+
+    #[test]
+    fn pull_repo_fast_forwards_a_clone() {
+        let base = std::env::temp_dir().join(format!("kirby_pull_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let run = |args: &[&str], cwd: &std::path::Path| {
+            let o = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+            assert!(o.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+        };
+        run(&["init", "-q"], &src);
+        run(&["config", "user.email", "t@t"], &src);
+        run(&["config", "user.name", "t"], &src);
+        fs::write(src.join("f.txt"), "v1").unwrap();
+        run(&["add", "."], &src);
+        run(&["commit", "-q", "-m", "c1"], &src);
+
+        let dest = base.join("clone");
+        clone_repo(src.to_str().unwrap(), &dest, None).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("f.txt")).unwrap(), "v1");
+
+        // advance the source, then pull into the clone
+        fs::write(src.join("f.txt"), "v2").unwrap();
+        run(&["commit", "-qam", "c2"], &src);
+        super::pull_repo(&dest, None).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("f.txt")).unwrap(), "v2");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

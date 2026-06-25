@@ -131,7 +131,7 @@ mod tests {
             system_prompt: system.map(|s| s.to_string()),
             user_prefix: prefix.map(|s| s.to_string()),
             role: None,
-            preserve_code: None,
+            preserve_code: None, refresh: None,
         }
     }
 
