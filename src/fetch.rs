@@ -191,6 +191,56 @@ pub async fn fetch_http_dir(
     Ok(FetchResult { handler: "http-dir".to_string(), files, bytes })
 }
 
+pub async fn fetch_hf_dataset(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    // derive scheme://host base and the dataset id (everything after /datasets/)
+    let after_scheme = url.split_once("://").map(|(s, r)| (s, r)).unwrap_or(("https", url));
+    let (scheme, rest) = after_scheme;
+    let host = rest.split('/').next().unwrap_or("");
+    let base = format!("{scheme}://{host}");
+    let id = rest
+        .split_once("/datasets/")
+        .map(|(_, r)| r.trim_end_matches('/'))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a hf dataset url"))?;
+
+    std::fs::create_dir_all(dest)?;
+    let api = format!("{base}/api/datasets/{id}");
+    let meta = client
+        .get(&api)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("hf api failed for {api}: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("hf api read failed: {e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&meta)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    let mut files = 0;
+    let mut bytes = 0u64;
+    if let Some(siblings) = v.get("siblings").and_then(|s| s.as_array()) {
+        for sib in siblings {
+            let Some(rfile) = sib.get("rfilename").and_then(|r| r.as_str()) else { continue };
+            // safety: skip unsafe relative paths
+            if !is_safe_rel(Path::new(rfile)) {
+                continue;
+            }
+            let file_url = format!("{base}/datasets/{id}/resolve/main/{rfile}");
+            let target = dest.join(rfile);
+            match download_to_file(client, &file_url, &target, max_bytes).await {
+                Ok(n) => { files += 1; bytes += n; }
+                Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
+            }
+        }
+    }
+    Ok(FetchResult { handler: "huggingface".to_string(), files, bytes })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +423,40 @@ mod tests {
         let r = fetch_http_dir(&client, &format!("http://127.0.0.1:{port}/"), &dir, 1000).await.unwrap();
         assert_eq!(r.files, 2); // a.txt + b.txt; ../up skipped
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "AAA");
+    }
+
+    #[tokio::test]
+    async fn hf_dataset_lists_and_downloads() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024];
+                    let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/api/datasets/myds") {
+                        br#"{"siblings":[{"rfilename":"train.jsonl"},{"rfilename":".gitattributes"}]}"#.to_vec()
+                    } else if req.contains("/resolve/main/train.jsonl") {
+                        b"{\"x\":1}\n".to_vec()
+                    } else {
+                        b"attr".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_hfds_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = fetch_hf_dataset(&client, &format!("http://127.0.0.1:{port}/datasets/myds"), &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "huggingface");
+        assert!(r.files >= 1);
+        assert_eq!(std::fs::read_to_string(dir.join("train.jsonl")).unwrap(), "{\"x\":1}\n");
     }
 
     #[tokio::test]
