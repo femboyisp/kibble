@@ -26,6 +26,7 @@ pub const REFERENCE_USER_TEMPLATES: &[&str] = &[
 ];
 
 pub const MAX_CHUNK_CHARS: usize = 3500;
+pub const MIN_LONGFORM_CHARS: usize = 120;
 
 fn collect_text_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
@@ -38,7 +39,6 @@ fn collect_text_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) 
     }
     Ok(())
 }
-pub const MIN_LONGFORM_CHARS: usize = 120;
 
 #[derive(Serialize)]
 pub struct Msg {

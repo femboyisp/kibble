@@ -35,9 +35,9 @@ pub fn extract_main_text(html: &str) -> String {
         if excluded {
             continue;
         }
-        let raw: String = el.text().collect::<Vec<_>>().join("");
         let block = if el.value().name() == "pre" {
-            raw.trim_matches('\n').trim_end().to_string()
+            // Preserve internal whitespace/indentation; trim only surrounding blank lines.
+            el.text().collect::<String>().trim_matches('\n').trim_end().to_string()
         } else {
             el.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
         };
