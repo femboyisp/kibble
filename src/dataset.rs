@@ -39,6 +39,7 @@ fn normalize_row(
     value: &Value,
     system_prompt: Option<&str>,
     user_prefix: Option<&str>,
+    preserve: bool,
 ) -> Option<Row> {
     let messages = value.get("messages")?.as_array()?;
     if messages.len() < 2 {
@@ -54,7 +55,8 @@ fn normalize_row(
             Some(s) => s,
             None => continue,
         };
-        kept.push(Msg { role: role.to_string(), content: clean_text(content) });
+        let cleaned = if preserve { content.to_string() } else { clean_text(content) };
+        kept.push(Msg { role: role.to_string(), content: cleaned });
     }
     if kept.is_empty() || kept.last().map(|m| m.role.as_str()) != Some("assistant") {
         return None;
@@ -105,7 +107,8 @@ pub fn load_dataset_rows(source: &SourceConfig) -> std::io::Result<DatasetLoad> 
             .get("id")
             .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())))
             .unwrap_or_else(|| index.to_string());
-        match normalize_row(&value, source.system_prompt.as_deref(), source.user_prefix.as_deref()) {
+        let preserve = source.preserve_code.unwrap_or(false);
+        match normalize_row(&value, source.system_prompt.as_deref(), source.user_prefix.as_deref(), preserve) {
             Some(row) => rows.push((format!("{name}:{row_key}"), row)),
             None => skipped += 1,
         }
@@ -128,6 +131,7 @@ mod tests {
             system_prompt: system.map(|s| s.to_string()),
             user_prefix: prefix.map(|s| s.to_string()),
             role: None,
+            preserve_code: None,
         }
     }
 

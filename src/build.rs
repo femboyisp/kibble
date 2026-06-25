@@ -204,7 +204,11 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 }
                 source_stats.push((source.source_name(), t, v, te));
                 source_meta.push((source.source_name(), load.resolved_path.display().to_string(), load.skipped));
-                rows_with_id.extend(load.rows);
+                if source.preserve_code.unwrap_or(false) {
+                    raw_rows_with_id.extend(load.rows);
+                } else {
+                    rows_with_id.extend(load.rows);
+                }
             }
             SourceType::Codebase => {
                 let lower = source.path.to_lowercase();
@@ -502,6 +506,37 @@ mod tests {
         let stats_txt = fs::read_to_string(root.join("data/datasets/unsloth/stats.json")).unwrap();
         assert!(stats_txt.contains("\"sources\""));
         assert!(stats_txt.contains("\"ext\""));
+    }
+
+    #[tokio::test]
+    async fn run_build_preserves_code_in_dataset_when_flagged() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_dscode_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::write(
+            root.join("ds.jsonl"),
+            r#"{"id":"c","messages":[{"role":"user","content":"show me a path"},{"role":"assistant","content":"use $PATH and r/rust and https://example.com/x"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]\npath = \"ds.jsonl\"\nname = \"code_ds\"\npreserve_code = true\n",
+        )
+        .unwrap();
+
+        let stats = run_build(&root).await.unwrap();
+        assert!(stats.sources.iter().any(|(n, _, _, _)| n == "code_ds"));
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        // preserved verbatim — the prose cleaner would otherwise strip these
+        assert!(combined.contains("$PATH"));
+        assert!(combined.contains("r/rust"));
+        assert!(combined.contains("https://example.com/x"));
     }
 
     #[tokio::test]

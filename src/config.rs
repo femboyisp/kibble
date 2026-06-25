@@ -12,6 +12,7 @@ pub struct SourceConfig {
     pub user_prefix: Option<String>,
     #[allow(dead_code)]
     pub role: Option<String>,
+    pub preserve_code: Option<bool>,
 }
 
 impl SourceConfig {
