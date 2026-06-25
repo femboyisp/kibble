@@ -4,6 +4,8 @@ use crate::clean::clean_text;
 use crate::config::{detect_type, load_config, SourceType};
 use crate::corpus::{load_raw_docs, Document};
 use crate::dataset::load_dataset_rows;
+use crate::git::{cache_slug, clone_repo};
+use crate::net::resolve_proxy;
 use crate::text::{chunk_text, pick_template, split_bucket, topic_from_title};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -190,11 +192,18 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 rows_with_id.extend(load.rows);
             }
             SourceType::Codebase => {
-                let abs = {
+                let lower = source.path.to_lowercase();
+                let scan_dir = if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://") {
+                    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+                    let dest = repo_root.join(".kirby-cache").join(cache_slug(&source.path));
+                    clone_repo(&source.path, &dest, proxy.as_deref())
+                        .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
+                    dest
+                } else {
                     let p = std::path::Path::new(&source.path);
                     if p.is_absolute() { p.to_path_buf() } else { repo_root.join(p) }
                 };
-                let load = scan_codebase(source, &abs)
+                let load = scan_codebase(source, &scan_dir)
                     .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
                 let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
                 for (id, _) in &load.rows {
@@ -205,7 +214,7 @@ pub fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                     }
                 }
                 source_stats.push((source.source_name(), t, v, te));
-                source_meta.push((source.source_name(), abs.display().to_string(), 0));
+                source_meta.push((source.source_name(), scan_dir.display().to_string(), 0));
                 raw_rows_with_id.extend(load.rows);
             }
             other => {
@@ -486,6 +495,51 @@ name = \"repo\"
 
         let stats = run_build(&root).unwrap();
         assert!(stats.sources.iter().any(|(n, _, _, _)| n == "repo"));
+        let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
+            .iter()
+            .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
+            .collect::<String>();
+        assert!(combined.contains("```rust"));
+    }
+
+    #[test]
+    fn run_build_clones_and_folds_git_url_codebase() {
+        use super::run_build;
+        use std::fs;
+        use std::process::Command;
+
+        let root = std::env::temp_dir().join(format!("kirby_build_giturl_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/raw/me")).unwrap();
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+
+        // a real local git repo to act as the "remote"
+        let remote = root.join("remote_repo");
+        fs::create_dir_all(remote.join("src")).unwrap();
+        let run = |args: &[&str], cwd: &std::path::Path| {
+            let o = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+            assert!(o.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+        };
+        run(&["init", "-q"], &remote);
+        run(&["config", "user.email", "t@t"], &remote);
+        run(&["config", "user.name", "t"], &remote);
+        let body = "fn main() {\n    println!(\"cloned source file body here\");\n}\n".repeat(2);
+        fs::write(remote.join("src/main.rs"), &body).unwrap();
+        run(&["add", "."], &remote);
+        run(&["commit", "-q", "-m", "init"], &remote);
+
+        // kirby.toml points the codebase source at the repo via a file:// URL
+        let url = format!("file://{}", remote.display());
+        fs::write(
+            root.join("kirby.toml"),
+            format!("[[source]]\npath = \"{url}\"\ntype = \"codebase\"\nname = \"remote\"\n"),
+        )
+        .unwrap();
+
+        let stats = run_build(&root).unwrap();
+        assert!(stats.sources.iter().any(|(n, _, _, _)| n == "remote"));
+        // cache dir created
+        assert!(root.join(".kirby-cache").is_dir());
         let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
             .iter()
             .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())

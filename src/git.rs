@@ -46,13 +46,10 @@ pub fn clone_repo(url: &str, dest: &Path, proxy: Option<&str>) -> std::io::Resul
     }
     let output = cmd.output()?;
     if !output.status.success() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!(
-                "git clone failed for {url}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        ));
+        return Err(std::io::Error::other(format!(
+            "git clone failed for {url}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
     Ok(())
 }
