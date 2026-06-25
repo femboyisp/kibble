@@ -226,6 +226,7 @@ mod tests {
             system_prompt: None,
             user_prefix: None,
             role: None,
+            preserve_code: None,
         };
         let load = scan_codebase(&source, &root).unwrap();
         assert_eq!(load.files, 1); // only src/main.rs
@@ -245,7 +246,7 @@ mod tests {
         let source = SourceConfig {
             path: "/no/such/dir".to_string(),
             r#type: Some("codebase".to_string()),
-            name: None, max_rows: None, system_prompt: None, user_prefix: None, role: None,
+            name: None, max_rows: None, system_prompt: None, user_prefix: None, role: None, preserve_code: None,
         };
         assert!(scan_codebase(&source, std::path::Path::new("/no/such/dir")).is_err());
     }
