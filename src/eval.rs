@@ -93,6 +93,117 @@ pub fn load_reference(path: &Path, max: usize) -> std::io::Result<Vec<String>> {
     Ok(out)
 }
 
+pub struct VoiceProfile {
+    pub metrics: Vec<f64>,
+}
+
+pub struct RefProfile {
+    pub mean: Vec<f64>,
+    pub std: Vec<f64>,
+}
+
+fn words(text: &str) -> Vec<&str> {
+    text.split_whitespace().collect()
+}
+
+fn sentences(text: &str) -> Vec<String> {
+    text.split(['.', '!', '?'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn profile(text: &str) -> VoiceProfile {
+    let w = words(text);
+    let nwords = w.len().max(1) as f64;
+    let sents = sentences(text);
+    let nsents = sents.len().max(1) as f64;
+
+    let sent_lens: Vec<f64> = sents.iter().map(|s| words(s).len() as f64).collect();
+    let mean_sent = sent_lens.iter().sum::<f64>() / nsents;
+    let var_sent = sent_lens.iter().map(|x| (x - mean_sent).powi(2)).sum::<f64>() / nsents;
+    let std_sent = var_sent.sqrt();
+
+    let per100 = |count: usize| (count as f64) / nwords * 100.0;
+    let commas = per100(text.matches(',').count());
+    let dashes = per100(text.matches('—').count() + text.matches(" - ").count());
+    let ellipses = per100(text.matches('…').count() + text.matches("...").count());
+    let parens = per100(text.matches('(').count());
+
+    // emoji / non-ascii symbol rate
+    let symbols = per100(text.chars().filter(|c| !c.is_ascii() && !c.is_alphanumeric()).count());
+
+    // lowercase-sentence-start rate
+    let lc_starts = sents
+        .iter()
+        .filter(|s| s.chars().next().map(|c| c.is_lowercase()).unwrap_or(false))
+        .count() as f64
+        / nsents;
+
+    // list-line rate
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let nlines = lines.len().max(1) as f64;
+    let list_rate = lines
+        .iter()
+        .filter(|l| {
+            let t = l.trim_start();
+            t.starts_with("- ") || t.starts_with("* ") || t.starts_with("1.")
+        })
+        .count() as f64
+        / nlines;
+
+    VoiceProfile {
+        metrics: vec![
+            mean_sent, std_sent, commas, dashes, ellipses, parens, symbols, lc_starts, list_rate,
+        ],
+    }
+}
+
+pub fn reference_profile(texts: &[String]) -> RefProfile {
+    let profiles: Vec<Vec<f64>> = texts.iter().map(|t| profile(t).metrics).collect();
+    let n = profiles.len().max(1) as f64;
+    let dims = profiles.first().map(|p| p.len()).unwrap_or(9);
+    let mut mean = vec![0.0; dims];
+    for p in &profiles {
+        for (i, v) in p.iter().enumerate() {
+            mean[i] += v / n;
+        }
+    }
+    let mut std = vec![0.0; dims];
+    for p in &profiles {
+        for (i, v) in p.iter().enumerate() {
+            std[i] += (v - mean[i]).powi(2) / n;
+        }
+    }
+    for s in &mut std {
+        *s = s.sqrt();
+    }
+    RefProfile { mean, std }
+}
+
+pub fn heuristic_score(p: &VoiceProfile, r: &RefProfile) -> f64 {
+    let mut total_z = 0.0;
+    let mut counted = 0.0;
+    for (i, v) in p.metrics.iter().enumerate() {
+        let std = r.std.get(i).copied().unwrap_or(0.0);
+        let mean = r.mean.get(i).copied().unwrap_or(0.0);
+        if std > 1e-6 {
+            total_z += ((v - mean) / std).abs();
+            counted += 1.0;
+        } else {
+            // std ≈ 0: all reference samples agree; use absolute deviation
+            // normalise by mean (or 1.0 if mean is near zero) so scale-free
+            let scale = if mean.abs() > 1e-6 { mean.abs() } else { 1.0 };
+            total_z += (v - mean).abs() / scale;
+            counted += 1.0;
+        }
+    }
+    if counted == 0.0 {
+        return 1.0;
+    }
+    (-(total_z / counted)).exp()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +231,34 @@ mod tests {
         let s = load_samples(&p).unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].completion, "c");
+    }
+
+    #[test]
+    fn profile_has_fixed_metric_count() {
+        let p = profile("Hello world. This is me — writing.\n\n- a list item");
+        assert_eq!(p.metrics.len(), 9);
+    }
+
+    #[test]
+    fn identical_style_scores_near_one() {
+        let corpus: Vec<String> = (0..5)
+            .map(|_| "i write lowercase. short sentences. with dashes — like this.".to_string())
+            .collect();
+        let r = reference_profile(&corpus);
+        let p = profile("i write lowercase. short sentences. with dashes — like this.");
+        let s = heuristic_score(&p, &r);
+        assert!(s > 0.8, "expected near-1, got {s}");
+    }
+
+    #[test]
+    fn very_different_style_scores_lower() {
+        let corpus: Vec<String> = (0..5)
+            .map(|_| "i write lowercase. short. terse.".to_string())
+            .collect();
+        let r = reference_profile(&corpus);
+        let formal = profile("Furthermore, the aforementioned enterprise-grade synergistic paradigm necessitates comprehensive stakeholder alignment across all organizational verticals.");
+        let casual = profile("i write lowercase. short. terse.");
+        assert!(heuristic_score(&formal, &r) < heuristic_score(&casual, &r));
     }
 
     #[test]
