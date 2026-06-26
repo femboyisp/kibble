@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod serve;
 mod eval;
 mod web;
 mod git;
