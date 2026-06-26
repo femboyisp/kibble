@@ -1,4 +1,17 @@
+use std::collections::HashMap;
 use std::net::{IpAddr, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use crate::config::KirbyConfig;
 
 fn url_host(url: &str) -> Option<String> {
     let after = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
@@ -32,6 +45,94 @@ fn ip_is_blocked(ip: &IpAddr) -> bool {
     }
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "lowercase")]
+pub enum JobStatus { Queued, Running, Done, Error }
+
+#[derive(Serialize, Clone)]
+pub struct Job {
+    pub id: u64,
+    pub url: String,
+    pub status: JobStatus,
+    pub handler: Option<String>,
+    pub files: usize,
+    pub bytes: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub cfg: Arc<KirbyConfig>,
+    pub client: reqwest::Client,
+    pub repo_root: PathBuf,
+    pub jobs: Arc<Mutex<HashMap<u64, Job>>>,
+    pub counter: Arc<AtomicU64>,
+    pub token: String,
+    pub allow_hosts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct IngestReq { url: String, name: Option<String> }
+
+fn check_auth(headers: &HeaderMap, token: &str) -> Result<(), StatusCode> {
+    let got = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if got.strip_prefix("Bearer ") == Some(token) { Ok(()) } else { Err(StatusCode::UNAUTHORIZED) }
+}
+
+async fn health() -> &'static str { "ok" }
+
+async fn ingest(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<IngestReq>) -> Response {
+    if let Err(code) = check_auth(&headers, &state.token) {
+        return code.into_response();
+    }
+    if let Err(msg) = url_is_allowed(&req.url, &state.allow_hosts) {
+        return (StatusCode::BAD_REQUEST, msg).into_response();
+    }
+    let id = state.counter.fetch_add(1, Ordering::SeqCst) + 1;
+    state.jobs.lock().unwrap().insert(id, Job {
+        id, url: req.url.clone(), status: JobStatus::Queued,
+        handler: None, files: 0, bytes: 0, error: None,
+    });
+
+    let st = state.clone();
+    let url = req.url.clone();
+    let name = req.name.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            if let Some(j) = st.jobs.lock().unwrap().get_mut(&id) { j.status = JobStatus::Running; }
+            let res = crate::fetch::stage_url(&st.repo_root, &st.cfg, &st.client, &url, name.as_deref()).await;
+            let mut jobs = st.jobs.lock().unwrap();
+            if let Some(j) = jobs.get_mut(&id) {
+                match res {
+                    Ok(r) => { j.status = JobStatus::Done; j.handler = Some(r.handler); j.files = r.files; j.bytes = r.bytes; }
+                    Err(e) => { j.status = JobStatus::Error; j.error = Some(e.to_string()); }
+                }
+            }
+        });
+    });
+
+    (StatusCode::ACCEPTED, Json(serde_json::json!({ "job_id": id }))).into_response()
+}
+
+async fn job_status(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u64>) -> Response {
+    if let Err(code) = check_auth(&headers, &state.token) {
+        return code.into_response();
+    }
+    match state.jobs.lock().unwrap().get(&id) {
+        Some(job) => Json(job.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/ingest", post(ingest))
+        .route("/jobs/{id}", get(job_status))
+        .with_state(state)
+}
+
 pub fn url_is_allowed(url: &str, allow_hosts: &[String]) -> Result<(), String> {
     let host = url_host(url).ok_or_else(|| format!("no host in url: {url}"))?;
     if allow_hosts.iter().any(|h| h.to_lowercase() == host) {
@@ -61,6 +162,71 @@ pub fn url_is_allowed(url: &str, allow_hosts: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::KirbyConfig;
+    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::AtomicU64;
+
+    fn test_state(repo_root: std::path::PathBuf, allow: Vec<String>) -> AppState {
+        AppState {
+            cfg: Arc::new(KirbyConfig::default()),
+            client: crate::net::build_client(None).unwrap(),
+            repo_root,
+            jobs: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            counter: Arc::new(AtomicU64::new(0)),
+            token: "secret".to_string(),
+            allow_hosts: allow,
+        }
+    }
+
+    async fn body_string(resp: axum::response::Response) -> String {
+        let b = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8(b.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn health_is_open() {
+        use tower::ServiceExt;
+        let router = build_router(test_state(std::env::temp_dir(), vec![]));
+        let req = axum::http::Request::builder().uri("/health").body(axum::body::Body::empty()).unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn ingest_requires_token() {
+        use tower::ServiceExt;
+        let router = build_router(test_state(std::env::temp_dir(), vec![]));
+        let req = axum::http::Request::builder()
+            .method("POST").uri("/ingest")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"url":"http://example.com/"}"#)).unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 401);
+    }
+
+    #[tokio::test]
+    async fn ingest_rejects_ssrf_url() {
+        use tower::ServiceExt;
+        let router = build_router(test_state(std::env::temp_dir(), vec![]));
+        let req = axum::http::Request::builder()
+            .method("POST").uri("/ingest")
+            .header("authorization", "Bearer secret")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"url":"http://127.0.0.1/x"}"#)).unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 400);
+    }
+
+    #[tokio::test]
+    async fn unknown_job_is_404() {
+        use tower::ServiceExt;
+        let router = build_router(test_state(std::env::temp_dir(), vec![]));
+        let req = axum::http::Request::builder().uri("/jobs/999")
+            .header("authorization", "Bearer secret")
+            .body(axum::body::Body::empty()).unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 404);
+    }
 
     #[test]
     fn rejects_loopback_and_private_literals() {
