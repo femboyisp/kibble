@@ -10,15 +10,11 @@ pub fn looks_like_mega(url: &str) -> bool {
 }
 
 pub fn mega_b64decode(s: &str) -> Option<Vec<u8>> {
-    // MEGA uses url-safe base64 without padding; tolerate +/ and missing padding.
+    // MEGA uses url-safe base64 without padding; tolerate +/ variants.
     let t: String = s.chars().map(|c| match c { '+' => '-', '/' => '_', _ => c }).collect();
-    let expected_bytes = t.len() * 6 / 8;
-    // Pad to next multiple of 4 with 'A' (zero bits) so decoder accepts it.
-    let mut padded = t.clone();
-    while !padded.len().is_multiple_of(4) { padded.push('A'); }
-    let mut decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(padded.as_bytes()).ok()?;
-    decoded.truncate(expected_bytes);
-    Some(decoded)
+    let pad = (4 - t.len() % 4) % 4;
+    let padded = format!("{}{}", t, "=".repeat(pad));
+    base64::engine::general_purpose::URL_SAFE.decode(padded.as_bytes()).ok()
 }
 
 pub enum MegaKind { File, Folder }
@@ -158,6 +154,108 @@ fn decrypt_file(enc: &Path, out: &Path, aes_key: &[u8; 16], iv: &[u8; 16]) -> st
     Ok(data.len() as u64)
 }
 
+pub async fn fetch_mega_folder(
+    client: &reqwest::Client,
+    url: &str,
+    link: &MegaLink,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let mut master = [0u8; 16];
+    if link.key.len() != 16 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad mega folder key"));
+    }
+    master.copy_from_slice(&link.key);
+    let api = mega_api_base(url);
+    let nq = format!("&n={}", link.id);
+
+    let listing = post_cs(client, &api, &nq, serde_json::json!([{"a":"f","c":1,"r":1}])).await?;
+    let nodes = listing.get("f").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+
+    // Build handle → name and handle → parent for folder nodes (for path reconstruction).
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut parents: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // First pass: unwrap each node key + decrypt attrs.
+    struct FileNode { handle: String, name: String, aes_key: [u8; 16], iv: [u8; 16] }
+    let mut files: Vec<FileNode> = Vec::new();
+    for node in &nodes {
+        let handle = node.get("h").and_then(|h| h.as_str()).unwrap_or("").to_string();
+        let parent = node.get("p").and_then(|p| p.as_str()).unwrap_or("").to_string();
+        let t = node.get("t").and_then(|t| t.as_i64()).unwrap_or(-1);
+        let kfield = node.get("k").and_then(|k| k.as_str()).unwrap_or("");
+        let wrapped_b64 = kfield.rsplit(':').next().unwrap_or("");
+        let Some(wrapped) = mega_b64decode(wrapped_b64) else { continue };
+        let unwrapped = ecb_decrypt(&master, &wrapped);
+        parents.insert(handle.clone(), parent);
+        if t == 0 && unwrapped.len() >= 32 {
+            if let Some((aes_key, iv)) = derive_file_key(&unwrapped[..32]) {
+                let name = node.get("a").and_then(|a| a.as_str())
+                    .and_then(|at| decode_attrs(&aes_key, at))
+                    .map(|n| sanitize_name(&n)).unwrap_or_else(|| sanitize_name(&handle));
+                files.push(FileNode { handle: handle.clone(), name, aes_key, iv });
+            }
+        } else if t == 1 {
+            let mut nk = [0u8; 16];
+            if unwrapped.len() >= 16 {
+                nk.copy_from_slice(&unwrapped[..16]);
+                let name = node.get("a").and_then(|a| a.as_str())
+                    .and_then(|at| decode_attrs(&nk, at))
+                    .map(|n| sanitize_name(&n)).unwrap_or_else(|| sanitize_name(&handle));
+                names.insert(handle.clone(), name);
+            }
+        }
+    }
+
+    // relative path for a file = chain of folder names from its parent up to the root.
+    let rel_dir = |start: &str| -> std::path::PathBuf {
+        let mut segs: Vec<String> = Vec::new();
+        let mut cur = start.to_string();
+        let mut guard = 0;
+        while let Some(name) = names.get(&cur) {
+            segs.push(name.clone());
+            match parents.get(&cur) { Some(p) => cur = p.clone(), None => break }
+            guard += 1; if guard > 64 { break; }
+        }
+        segs.reverse();
+        segs.iter().fold(std::path::PathBuf::new(), |acc, s| acc.join(s))
+    };
+
+    std::fs::create_dir_all(dest)?;
+    let mut total_files = 0; let mut total_bytes = 0u64;
+    for f in files {
+        let parent = parents.get(&f.handle).cloned().unwrap_or_default();
+        let rel = rel_dir(&parent).join(&f.name);
+        let out = dest.join(&rel);
+        if let Some(p) = out.parent() { std::fs::create_dir_all(p)?; }
+        let resp = match post_cs(client, &api, &nq, serde_json::json!([{"a":"g","g":1,"n": f.handle}])).await {
+            Ok(r) => r, Err(e) => { eprintln!("kirby: mega node {} failed: {e}", f.handle); continue }
+        };
+        let Some(dl) = resp.get("g").and_then(|g| g.as_str()) else { continue };
+        let enc = out.with_extension("enc");
+        if download_to_file(client, dl, &enc, max_bytes).await.is_err() { continue; }
+        match decrypt_file(&enc, &out, &f.aes_key, &f.iv) {
+            Ok(n) => { total_files += 1; total_bytes += n; }
+            Err(e) => eprintln!("kirby: decrypt {} failed: {e}", f.name),
+        }
+        let _ = std::fs::remove_file(&enc);
+    }
+    Ok(FetchResult { handler: "mega".to_string(), files: total_files, bytes: total_bytes })
+}
+
+pub async fn fetch_mega(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let link = parse_mega_url(url)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("unparseable mega url: {url}")))?;
+    match link.kind {
+        MegaKind::File => fetch_mega_file(client, url, &link, dest, max_bytes).await,
+        MegaKind::Folder => fetch_mega_folder(client, url, &link, dest, max_bytes).await,
+    }
+}
+
 pub async fn fetch_mega_file(
     client: &reqwest::Client,
     url: &str,
@@ -197,6 +295,14 @@ mod tests {
         // "AAAA" decodes to 3 zero bytes; url-safe '-_' handled; missing padding ok
         assert_eq!(mega_b64decode("AAAA"), Some(vec![0, 0, 0]));
         assert!(mega_b64decode("AA").is_some()); // length not multiple of 4 → padded
+    }
+
+    #[test]
+    fn b64decode_nonmultiple_of_four() {
+        let original: Vec<u8> = (1u8..=17).collect();
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&original);
+        let decoded = mega_b64decode(&encoded).expect("should decode");
+        assert_eq!(decoded, original);
     }
 
     #[test]
@@ -295,8 +401,7 @@ mod tests {
 
         let master = [4u8; 16];
         // one file node under root: file key 32 bytes, wrapped with master via ECB
-        let mut fkey = [0u8; 32];
-        for i in 0..32 { fkey[i] = (i as u8).wrapping_mul(3).wrapping_add(2); }
+        let fkey: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(3).wrapping_add(2));
         let (faes, fiv) = derive_file_key(&fkey).unwrap();
         let wrapped = ecb_encrypt(&master, &fkey); // 32 bytes
         let wrapped_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&wrapped);
