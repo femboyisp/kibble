@@ -356,6 +356,9 @@ pub async fn resolve(
     if looks_like_gofile(url) {
         return fetch_gofile(client, url, dest, max_bytes).await;
     }
+    if crate::mega::looks_like_mega(url) {
+        return crate::mega::fetch_mega(client, url, dest, max_bytes).await;
+    }
     // an open-directory URL conventionally ends with '/'
     if url.ends_with('/') {
         return fetch_http_dir(client, url, dest, max_bytes).await;
