@@ -1,6 +1,8 @@
 use base64::Engine as _;
 use aes::Aes128;
 use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
+use crate::fetch::{download_to_file, FetchResult};
+use std::path::Path;
 
 pub fn looks_like_mega(url: &str) -> bool {
     let l = url.to_lowercase();
@@ -106,6 +108,86 @@ fn derive_file_key(key32: &[u8]) -> Option<([u8; 16], [u8; 16])> {
     Some((aes_key, iv))
 }
 
+fn mega_api_base(url: &str) -> String {
+    let lower = url.to_lowercase();
+    if lower.contains("mega.nz") || lower.contains("mega.co.nz") {
+        return "https://g.api.mega.co.nz".to_string();
+    }
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let host = rest.split('/').next().unwrap_or("");
+    format!("{scheme}://{host}")
+}
+
+async fn post_cs(
+    client: &reqwest::Client,
+    api_base: &str,
+    query: &str,
+    payload: serde_json::Value,
+) -> std::io::Result<serde_json::Value> {
+    let url = format!("{api_base}/cs?id=0{query}");
+    let body = serde_json::to_string(&payload).unwrap();
+    let text = client.post(&url).header("content-type", "application/json").body(body)
+        .send().await.and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("mega api failed: {e}")))?
+        .text().await.map_err(|e| std::io::Error::other(format!("mega api read: {e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    v.as_array().and_then(|a| a.first().cloned())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "empty mega api response"))
+}
+
+fn sanitize_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if base.is_empty() || base == "." || base == ".." { "download".to_string() } else { base.to_string() }
+}
+
+fn decode_attrs(node_key: &[u8; 16], at_b64: &str) -> Option<String> {
+    let ct = mega_b64decode(at_b64)?;
+    let pt = cbc_decrypt_zero(node_key, &ct);
+    let end = pt.iter().rposition(|&b| b != 0).map(|i| i + 1).unwrap_or(0);
+    let pt = &pt[..end];
+    let s = pt.strip_prefix(b"MEGA")?;
+    let v: serde_json::Value = serde_json::from_slice(s).ok()?;
+    v.get("n").and_then(|n| n.as_str()).map(|s| s.to_string())
+}
+
+fn decrypt_file(enc: &Path, out: &Path, aes_key: &[u8; 16], iv: &[u8; 16]) -> std::io::Result<u64> {
+    let mut data = std::fs::read(enc)?;
+    ctr_xor(aes_key, iv, &mut data);
+    std::fs::write(out, &data)?;
+    Ok(data.len() as u64)
+}
+
+pub async fn fetch_mega_file(
+    client: &reqwest::Client,
+    url: &str,
+    link: &MegaLink,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let key32: [u8; 32] = link.key.as_slice().try_into()
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad mega file key length"))?;
+    let (aes_key, iv) = derive_file_key(&key32)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad mega file key"))?;
+    let api = mega_api_base(url);
+    let resp = post_cs(client, &api, "", serde_json::json!([{"a":"g","g":1,"p": link.id}])).await?;
+    let dl = resp.get("g").and_then(|g| g.as_str())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no mega download url"))?
+        .to_string();
+    let name = resp.get("at").and_then(|a| a.as_str())
+        .and_then(|at| decode_attrs(&aes_key, at))
+        .map(|n| sanitize_name(&n))
+        .unwrap_or_else(|| sanitize_name(&link.id));
+
+    std::fs::create_dir_all(dest)?;
+    let enc = dest.join(format!("{name}.enc"));
+    download_to_file(client, &dl, &enc, max_bytes).await?;
+    let out = dest.join(&name);
+    let bytes = decrypt_file(&enc, &out, &aes_key, &iv)?;
+    let _ = std::fs::remove_file(&enc);
+    Ok(FetchResult { handler: "mega".to_string(), files: 1, bytes })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +286,69 @@ mod tests {
             prev.copy_from_slice(&b);
         }
         assert_eq!(cbc_decrypt_zero(&key, &ct), pt.to_vec());
+    }
+
+    #[tokio::test]
+    async fn mega_file_downloads_and_decrypts() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let mut key32 = [0u8; 32];
+        for i in 0..32 { key32[i] = (i as u8).wrapping_mul(7).wrapping_add(1); }
+        let (aes_key, iv) = derive_file_key(&key32).unwrap();
+        let plaintext = b"the decrypted mega file body, multiple blocks long here!!".to_vec();
+        let mut ciphertext = plaintext.clone();
+        ctr_xor(&aes_key, &iv, &mut ciphertext);
+        // attrs: "MEGA" + json, zero-padded to 16; CBC-encrypt with aes_key
+        let mut attr = b"MEGA{\"n\":\"secret.txt\"}".to_vec();
+        while attr.len() % 16 != 0 { attr.push(0); }
+        let at_ct = {
+            let cipher = Aes128::new(&Array::from(aes_key));
+            let mut out = Vec::new();
+            let mut prev = [0u8; 16];
+            for chunk in attr.chunks(16) {
+                let mut x = [0u8; 16];
+                for i in 0..16 { x[i] = chunk[i] ^ prev[i]; }
+                let mut b = Array::from(x);
+                cipher.encrypt_block(&mut b);
+                out.extend_from_slice(&b);
+                prev.copy_from_slice(&b);
+            }
+            out
+        };
+        let at_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&at_ct);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ct_for_thread = ciphertext.clone();
+        let at_for_thread = at_b64.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 2048];
+                    let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/cs") {
+                        format!("[{{\"g\":\"http://127.0.0.1:{port}/dl\",\"s\":{},\"at\":\"{at_for_thread}\"}}]", ct_for_thread.len()).into_bytes()
+                    } else {
+                        ct_for_thread.clone()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                }
+            }
+        });
+
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_mega_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key32);
+        let url = format!("http://127.0.0.1:{port}/file/FILEID#{key_b64}");
+        let link = parse_mega_url(&url).unwrap();
+        let r = fetch_mega_file(&client, &url, &link, &dir, 100000).await.unwrap();
+        assert_eq!(r.handler, "mega");
+        assert_eq!(std::fs::read(dir.join("secret.txt")).unwrap(), plaintext);
     }
 
     #[test]
