@@ -251,6 +251,73 @@ pub async fn fetch_hf_dataset(
     Ok(FetchResult { handler: "huggingface".to_string(), files, bytes })
 }
 
+fn scheme_host(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let host = rest.split('/').next().unwrap_or("");
+    format!("{scheme}://{host}")
+}
+
+fn looks_like_gdrive(url: &str) -> bool {
+    let l = url.to_lowercase();
+    l.contains("drive.google.com") || l.contains("docs.google.com")
+}
+
+fn gdrive_extract_id(url: &str) -> Option<String> {
+    if let Some(rest) = url.split_once("/file/d/") {
+        let id = rest.1.split('/').next().unwrap_or("");
+        if !id.is_empty() { return Some(id.to_string()); }
+    }
+    if let Some(rest) = url.split_once("id=") {
+        let id = rest.1.split(['&', '#']).next().unwrap_or("");
+        if !id.is_empty() { return Some(id.to_string()); }
+    }
+    None
+}
+
+pub async fn fetch_gdrive(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let id = gdrive_extract_id(url)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("no drive file id in {url}")))?;
+    let base = scheme_host(url);
+    // confirm=t clears the large-file virus-scan interstitial for public files.
+    let dl = format!("{base}/uc?export=download&id={id}&confirm=t");
+    std::fs::create_dir_all(dest)?;
+    let target = dest.join(&id);
+    let bytes = download_to_file(client, &dl, &target, max_bytes).await?;
+    Ok(FetchResult { handler: "gdrive".to_string(), files: 1, bytes })
+}
+
+fn looks_like_dropbox(url: &str) -> bool {
+    url.to_lowercase().contains("dropbox.com")
+}
+
+fn dropbox_direct_url(url: &str) -> String {
+    if url.contains("dl=0") {
+        url.replace("dl=0", "dl=1")
+    } else if url.contains("dl=1") {
+        url.to_string()
+    } else if url.contains('?') {
+        format!("{url}&dl=1")
+    } else {
+        format!("{url}?dl=1")
+    }
+}
+
+pub async fn fetch_dropbox(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let direct = dropbox_direct_url(url);
+    let r = fetch_http_file(client, &direct, dest, max_bytes).await?;
+    Ok(FetchResult { handler: "dropbox".to_string(), ..r })
+}
+
 fn looks_like_git(url: &str) -> bool {
     let l = url.to_lowercase();
     (l.starts_with("http://") || l.starts_with("https://"))
@@ -277,11 +344,124 @@ pub async fn resolve(
     if looks_like_hf_dataset(url) {
         return fetch_hf_dataset(client, url, dest, max_bytes).await;
     }
+    if looks_like_dropbox(url) {
+        return fetch_dropbox(client, url, dest, max_bytes).await;
+    }
+    if looks_like_gdrive(url) {
+        return fetch_gdrive(client, url, dest, max_bytes).await;
+    }
+    if looks_like_mediafire(url) {
+        return fetch_mediafire(client, url, dest, max_bytes).await;
+    }
+    if looks_like_gofile(url) {
+        return fetch_gofile(client, url, dest, max_bytes).await;
+    }
     // an open-directory URL conventionally ends with '/'
     if url.ends_with('/') {
         return fetch_http_dir(client, url, dest, max_bytes).await;
     }
     fetch_http_file(client, url, dest, max_bytes).await
+}
+
+fn looks_like_mediafire(url: &str) -> bool {
+    url.to_lowercase().contains("mediafire.com")
+}
+
+pub async fn fetch_mediafire(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let html = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("mediafire page failed for {url}: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("mediafire read failed: {e}")))?;
+
+    // Collect the download href as an owned String, dropping the DOM before any await (Send).
+    let href: Option<String> = {
+        let doc = Html::parse_document(&html);
+        let sel = Selector::parse("a#downloadButton").unwrap();
+        doc.select(&sel).next().and_then(|a| a.value().attr("href").map(|h| h.to_string()))
+    };
+    let href = href.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("no download button on {url}"))
+    })?;
+
+    std::fs::create_dir_all(dest)?;
+    let target = dest.join(filename_from_url(&href));
+    let bytes = download_to_file(client, &href, &target, max_bytes).await?;
+    Ok(FetchResult { handler: "mediafire".to_string(), files: 1, bytes })
+}
+
+fn looks_like_gofile(url: &str) -> bool {
+    url.to_lowercase().contains("gofile.io")
+}
+
+fn gofile_content_id(url: &str) -> Option<String> {
+    let id = url.split_once("/d/").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or(""))?;
+    if id.is_empty() { None } else { Some(id.to_string()) }
+}
+
+pub async fn fetch_gofile(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let id = gofile_content_id(url)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("no gofile content id in {url}")))?;
+    let base = scheme_host(url);
+
+    // guest token
+    let acct = client.post(format!("{base}/accounts"))
+        .send().await.and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("gofile accounts failed: {e}")))?
+        .text().await.map_err(|e| std::io::Error::other(format!("gofile accounts read: {e}")))?;
+    let acct: serde_json::Value = serde_json::from_str(&acct)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let token = acct.get("data").and_then(|d| d.get("token")).and_then(|t| t.as_str()).unwrap_or("");
+
+    let contents = client.get(format!("{base}/contents/{id}"))
+        .header("authorization", format!("Bearer {token}"))
+        .send().await.and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("gofile contents failed: {e}")))?
+        .text().await.map_err(|e| std::io::Error::other(format!("gofile contents read: {e}")))?;
+    let contents: serde_json::Value = serde_json::from_str(&contents)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    // collect (name, link) for file children into owned values
+    let mut items: Vec<(String, String)> = Vec::new();
+    if let Some(children) = contents.get("data").and_then(|d| d.get("children")).and_then(|c| c.as_object()) {
+        for child in children.values() {
+            if child.get("type").and_then(|t| t.as_str()) == Some("file") {
+                if let Some(link) = child.get("link").and_then(|l| l.as_str()) {
+                    let name = child.get("name").and_then(|n| n.as_str())
+                        .map(|s| s.to_string()).unwrap_or_else(|| filename_from_url(link));
+                    items.push((name, link.to_string()));
+                }
+            }
+        }
+    }
+
+    std::fs::create_dir_all(dest)?;
+    let mut files = 0; let mut bytes = 0u64;
+    for (name, link) in items {
+        let safe = if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            filename_from_url(&link)
+        } else { name };
+        let target = dest.join(&safe);
+        match download_to_file(client, &link, &target, max_bytes).await {
+            Ok(n) => { files += 1; bytes += n; }
+            Err(e) => eprintln!("kirby: skipping {link}: {e}"),
+        }
+    }
+    Ok(FetchResult { handler: "gofile".to_string(), files, bytes })
 }
 
 fn count_files(dir: &Path) -> usize {
@@ -569,6 +749,135 @@ mod tests {
         let res = download_to_file(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10).await;
         assert!(res.is_err());
         assert!(!dest.exists(), "partial file must be removed");
+    }
+
+    #[test]
+    fn dropbox_url_forces_direct_download() {
+        assert_eq!(dropbox_direct_url("https://www.dropbox.com/s/abc/f.txt?dl=0"),
+                   "https://www.dropbox.com/s/abc/f.txt?dl=1");
+        assert_eq!(dropbox_direct_url("https://www.dropbox.com/s/abc/f.txt"),
+                   "https://www.dropbox.com/s/abc/f.txt?dl=1");
+        assert_eq!(dropbox_direct_url("https://www.dropbox.com/scl/fi/x/f.txt?rlkey=k"),
+                   "https://www.dropbox.com/scl/fi/x/f.txt?rlkey=k&dl=1");
+    }
+
+    #[tokio::test]
+    async fn dropbox_downloads_direct_file() {
+        let port = serve_once(b"dropbox body".to_vec(), true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_db_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // the mock ignores the path; a dropbox-shaped URL on localhost
+        let url = format!("http://127.0.0.1:{port}/s/abc/note.txt?dl=0");
+        let r = fetch_dropbox(&client, &url, &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "dropbox");
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(dir.join("note.txt")).unwrap(), "dropbox body");
+    }
+
+    #[test]
+    fn gdrive_extracts_file_id() {
+        assert_eq!(gdrive_extract_id("https://drive.google.com/file/d/ABC123/view?usp=sharing").as_deref(), Some("ABC123"));
+        assert_eq!(gdrive_extract_id("https://drive.google.com/uc?export=download&id=XYZ789").as_deref(), Some("XYZ789"));
+        assert_eq!(gdrive_extract_id("https://drive.google.com/").as_deref(), None);
+    }
+
+    #[tokio::test]
+    async fn gdrive_downloads_by_id() {
+        // mock the uc endpoint returning the file body directly
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 1024]; let _ = s.read(&mut b);
+                let body = b"drive file body";
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()); let _ = s.write_all(body);
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_gd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = format!("http://127.0.0.1:{port}/file/d/FILEID/view");
+        let r = fetch_gdrive(&client, &url, &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "gdrive");
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(dir.join("FILEID")).unwrap(), "drive file body");
+    }
+
+    #[tokio::test]
+    async fn mediafire_scrapes_download_button() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024]; let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/file/") {
+                        format!("<html><body><a id=\"downloadButton\" href=\"http://127.0.0.1:{port}/dl/real.bin\">Download</a></body></html>").into_bytes()
+                    } else {
+                        b"the real bytes".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()); let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_mf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = format!("http://127.0.0.1:{port}/file/abc/real.bin/file");
+        let r = fetch_mediafire(&client, &url, &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "mediafire");
+        assert_eq!(std::fs::read_to_string(dir.join("real.bin")).unwrap(), "the real bytes");
+    }
+
+    #[tokio::test]
+    async fn mediafire_errors_without_button() {
+        let port = serve_once(b"<html><body>no button here</body></html>".to_vec(), true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_mf2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = format!("http://127.0.0.1:{port}/file/x/y/file");
+        assert!(fetch_mediafire(&client, &url, &dir, 10000).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn gofile_token_then_download() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024]; let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/accounts") {
+                        br#"{"data":{"token":"tok123"}}"#.to_vec()
+                    } else if req.contains("/contents/") {
+                        format!(r#"{{"data":{{"children":{{"k":{{"type":"file","name":"g.bin","link":"http://127.0.0.1:{port}/store/g.bin"}}}}}}}}"#).into_bytes()
+                    } else {
+                        b"gofile bytes".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()); let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_gf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = format!("http://127.0.0.1:{port}/d/CONTENTID");
+        let r = fetch_gofile(&client, &url, &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "gofile");
+        assert!(r.files >= 1);
+        assert_eq!(std::fs::read_to_string(dir.join("g.bin")).unwrap(), "gofile bytes");
     }
 
     #[tokio::test]
