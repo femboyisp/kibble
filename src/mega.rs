@@ -15,7 +15,7 @@ pub fn mega_b64decode(s: &str) -> Option<Vec<u8>> {
     let expected_bytes = t.len() * 6 / 8;
     // Pad to next multiple of 4 with 'A' (zero bits) so decoder accepts it.
     let mut padded = t.clone();
-    while padded.len() % 4 != 0 { padded.push('A'); }
+    while !padded.len().is_multiple_of(4) { padded.push('A'); }
     let mut decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(padded.as_bytes()).ok()?;
     decoded.truncate(expected_bytes);
     Some(decoded)
@@ -286,6 +286,70 @@ mod tests {
             prev.copy_from_slice(&b);
         }
         assert_eq!(cbc_decrypt_zero(&key, &ct), pt.to_vec());
+    }
+
+    #[tokio::test]
+    async fn mega_folder_downloads_tree() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let master = [4u8; 16];
+        // one file node under root: file key 32 bytes, wrapped with master via ECB
+        let mut fkey = [0u8; 32];
+        for i in 0..32 { fkey[i] = (i as u8).wrapping_mul(3).wrapping_add(2); }
+        let (faes, fiv) = derive_file_key(&fkey).unwrap();
+        let wrapped = ecb_encrypt(&master, &fkey); // 32 bytes
+        let wrapped_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&wrapped);
+        // attrs for the file node, CBC-encrypted with faes
+        let mut attr = b"MEGA{\"n\":\"inside.txt\"}".to_vec();
+        while attr.len() % 16 != 0 { attr.push(0); }
+        let at_ct = {
+            let cipher = Aes128::new(&Array::from(faes));
+            let mut out = Vec::new(); let mut prev = [0u8; 16];
+            for chunk in attr.chunks(16) {
+                let mut x = [0u8; 16]; for i in 0..16 { x[i] = chunk[i] ^ prev[i]; }
+                let mut b = Array::from(x);
+                cipher.encrypt_block(&mut b); out.extend_from_slice(&b); prev.copy_from_slice(&b);
+            }
+            out
+        };
+        let at_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&at_ct);
+        // file content
+        let plaintext = b"folder file body content here, two blocks!!".to_vec();
+        let mut ct = plaintext.clone(); ctr_xor(&faes, &fiv, &mut ct);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (atc, wc, ctc) = (at_b64.clone(), wrapped_b64.clone(), ct.clone());
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 2048]; let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("\"a\":\"f\"") || req.contains("a=f") || (req.contains("/cs") && !req.contains("\"a\":\"g\"")) {
+                        // node listing: one file node "h1" under root, key wrapped with master
+                        format!("[{{\"f\":[{{\"h\":\"h1\",\"p\":\"root\",\"t\":0,\"a\":\"{atc}\",\"k\":\"owner:{wc}\"}}]}}]").into_bytes()
+                    } else if req.contains("/cs") {
+                        format!("[{{\"g\":\"http://127.0.0.1:{port}/dl\",\"s\":{}}}]", ctc.len()).into_bytes()
+                    } else {
+                        ctc.clone()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()); let _ = s.write_all(&body);
+                }
+            }
+        });
+
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_megaf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(master);
+        let url = format!("http://127.0.0.1:{port}/folder/FOLDID#{key_b64}");
+        let link = parse_mega_url(&url).unwrap();
+        let r = fetch_mega_folder(&client, &url, &link, &dir, 100000).await.unwrap();
+        assert_eq!(r.handler, "mega");
+        assert!(r.files >= 1);
+        assert_eq!(std::fs::read(dir.join("inside.txt")).unwrap(), plaintext);
     }
 
     #[tokio::test]
