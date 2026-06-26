@@ -350,11 +350,50 @@ pub async fn resolve(
     if looks_like_gdrive(url) {
         return fetch_gdrive(client, url, dest, max_bytes).await;
     }
+    if looks_like_mediafire(url) {
+        return fetch_mediafire(client, url, dest, max_bytes).await;
+    }
     // an open-directory URL conventionally ends with '/'
     if url.ends_with('/') {
         return fetch_http_dir(client, url, dest, max_bytes).await;
     }
     fetch_http_file(client, url, dest, max_bytes).await
+}
+
+fn looks_like_mediafire(url: &str) -> bool {
+    url.to_lowercase().contains("mediafire.com")
+}
+
+pub async fn fetch_mediafire(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let html = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("mediafire page failed for {url}: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("mediafire read failed: {e}")))?;
+
+    // Collect the download href as an owned String, dropping the DOM before any await (Send).
+    let href: Option<String> = {
+        let doc = Html::parse_document(&html);
+        let sel = Selector::parse("a#downloadButton").unwrap();
+        doc.select(&sel).next().and_then(|a| a.value().attr("href").map(|h| h.to_string()))
+    };
+    let href = href.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("no download button on {url}"))
+    })?;
+
+    std::fs::create_dir_all(dest)?;
+    let target = dest.join(filename_from_url(&href));
+    let bytes = download_to_file(client, &href, &target, max_bytes).await?;
+    Ok(FetchResult { handler: "mediafire".to_string(), files: 1, bytes })
 }
 
 fn count_files(dir: &Path) -> usize {
@@ -698,6 +737,46 @@ mod tests {
         assert_eq!(r.handler, "gdrive");
         assert_eq!(r.files, 1);
         assert_eq!(std::fs::read_to_string(dir.join("FILEID")).unwrap(), "drive file body");
+    }
+
+    #[tokio::test]
+    async fn mediafire_scrapes_download_button() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024]; let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/file/") {
+                        format!("<html><body><a id=\"downloadButton\" href=\"http://127.0.0.1:{port}/dl/real.bin\">Download</a></body></html>").into_bytes()
+                    } else {
+                        b"the real bytes".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()); let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_mf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = format!("http://127.0.0.1:{port}/file/abc/real.bin/file");
+        let r = fetch_mediafire(&client, &url, &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "mediafire");
+        assert_eq!(std::fs::read_to_string(dir.join("real.bin")).unwrap(), "the real bytes");
+    }
+
+    #[tokio::test]
+    async fn mediafire_errors_without_button() {
+        let port = serve_once(b"<html><body>no button here</body></html>".to_vec(), true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_mf2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = format!("http://127.0.0.1:{port}/file/x/y/file");
+        assert!(fetch_mediafire(&client, &url, &dir, 10000).await.is_err());
     }
 
     #[tokio::test]
