@@ -251,6 +251,46 @@ pub async fn fetch_hf_dataset(
     Ok(FetchResult { handler: "huggingface".to_string(), files, bytes })
 }
 
+fn scheme_host(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let host = rest.split('/').next().unwrap_or("");
+    format!("{scheme}://{host}")
+}
+
+fn looks_like_gdrive(url: &str) -> bool {
+    let l = url.to_lowercase();
+    l.contains("drive.google.com") || l.contains("docs.google.com")
+}
+
+fn gdrive_extract_id(url: &str) -> Option<String> {
+    if let Some(rest) = url.split_once("/file/d/") {
+        let id = rest.1.split('/').next().unwrap_or("");
+        if !id.is_empty() { return Some(id.to_string()); }
+    }
+    if let Some(rest) = url.split_once("id=") {
+        let id = rest.1.split(['&', '#']).next().unwrap_or("");
+        if !id.is_empty() { return Some(id.to_string()); }
+    }
+    None
+}
+
+pub async fn fetch_gdrive(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let id = gdrive_extract_id(url)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("no drive file id in {url}")))?;
+    let base = scheme_host(url);
+    // confirm=t clears the large-file virus-scan interstitial for public files.
+    let dl = format!("{base}/uc?export=download&id={id}&confirm=t");
+    std::fs::create_dir_all(dest)?;
+    let target = dest.join(&id);
+    let bytes = download_to_file(client, &dl, &target, max_bytes).await?;
+    Ok(FetchResult { handler: "gdrive".to_string(), files: 1, bytes })
+}
+
 fn looks_like_dropbox(url: &str) -> bool {
     url.to_lowercase().contains("dropbox.com")
 }
@@ -306,6 +346,9 @@ pub async fn resolve(
     }
     if looks_like_dropbox(url) {
         return fetch_dropbox(client, url, dest, max_bytes).await;
+    }
+    if looks_like_gdrive(url) {
+        return fetch_gdrive(client, url, dest, max_bytes).await;
     }
     // an open-directory URL conventionally ends with '/'
     if url.ends_with('/') {
@@ -623,6 +666,38 @@ mod tests {
         assert_eq!(r.handler, "dropbox");
         assert_eq!(r.files, 1);
         assert_eq!(std::fs::read_to_string(dir.join("note.txt")).unwrap(), "dropbox body");
+    }
+
+    #[test]
+    fn gdrive_extracts_file_id() {
+        assert_eq!(gdrive_extract_id("https://drive.google.com/file/d/ABC123/view?usp=sharing").as_deref(), Some("ABC123"));
+        assert_eq!(gdrive_extract_id("https://drive.google.com/uc?export=download&id=XYZ789").as_deref(), Some("XYZ789"));
+        assert_eq!(gdrive_extract_id("https://drive.google.com/").as_deref(), None);
+    }
+
+    #[tokio::test]
+    async fn gdrive_downloads_by_id() {
+        // mock the uc endpoint returning the file body directly
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 1024]; let _ = s.read(&mut b);
+                let body = b"drive file body";
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()); let _ = s.write_all(body);
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_gd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = format!("http://127.0.0.1:{port}/file/d/FILEID/view");
+        let r = fetch_gdrive(&client, &url, &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "gdrive");
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(dir.join("FILEID")).unwrap(), "drive file body");
     }
 
     #[tokio::test]
