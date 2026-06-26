@@ -176,20 +176,24 @@ pub async fn fetch_http_dir(
         .map_err(|e| std::io::Error::other(format!("list read failed: {e}")))?;
 
     let base = if url.ends_with('/') { url.to_string() } else { format!("{url}/") };
-    let sel = Selector::parse("a").unwrap();
-    let doc = Html::parse_document(&html);
+    // Collect hrefs into owned Strings, then drop the DOM before the await loop (keeps the future Send).
+    let hrefs: Vec<String> = {
+        let doc = Html::parse_document(&html);
+        let sel = Selector::parse("a").unwrap();
+        doc.select(&sel)
+            .filter_map(|a| a.value().attr("href").map(|h| h.to_string()))
+            .collect()
+    };
     let mut files = 0;
     let mut bytes = 0u64;
-    for a in doc.select(&sel) {
-        let Some(href) = a.value().attr("href") else { continue };
-        // skip parent, absolute external, query/anchor, and directory links
+    for href in hrefs {
         if href.starts_with("..") || href.starts_with('?') || href.starts_with('#')
             || href.starts_with('/') || href.contains("://") || href.ends_with('/')
         {
             continue;
         }
         let file_url = format!("{base}{href}");
-        let target = dest.join(filename_from_url(href));
+        let target = dest.join(filename_from_url(&href));
         match download_to_file(client, &file_url, &target, max_bytes).await {
             Ok(n) => { files += 1; bytes += n; }
             Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
@@ -297,6 +301,21 @@ fn count_files(dir: &Path) -> usize {
     n
 }
 
+/// Stage a URL into `<ingest_root>/<slug>/` using the configured proxy + cap. Shared by the
+/// `kirby fetch` CLI and the serve job task.
+pub async fn stage_url(
+    repo_root: &Path,
+    cfg: &crate::config::KirbyConfig,
+    client: &reqwest::Client,
+    url: &str,
+    name: Option<&str>,
+) -> std::io::Result<FetchResult> {
+    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+    let slug = name.map(|s| s.to_string()).unwrap_or_else(|| cache_slug(url));
+    let dest = repo_root.join(&cfg.fetch.ingest_root).join(&slug);
+    resolve(client, url, &dest, cfg.fetch.max_bytes, proxy.as_deref()).await
+}
+
 pub async fn run_fetch(
     repo_root: &Path,
     url: &str,
@@ -306,13 +325,10 @@ pub async fn run_fetch(
     let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
     let client = build_client(proxy.as_deref())
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+    let result = stage_url(repo_root, &cfg, &client, url, name).await?;
     let slug = name.map(|s| s.to_string()).unwrap_or_else(|| cache_slug(url));
     let dest = repo_root.join(&cfg.fetch.ingest_root).join(&slug);
-    let result = resolve(&client, url, &dest, cfg.fetch.max_bytes, proxy.as_deref()).await?;
-    println!(
-        "Fetched [{}]: {} files, {} bytes -> {}",
-        result.handler, result.files, result.bytes, dest.display()
-    );
+    println!("Fetched [{}]: {} files, {} bytes -> {}", result.handler, result.files, result.bytes, dest.display());
     Ok(result)
 }
 

@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod serve;
 mod eval;
 mod web;
 mod git;
@@ -39,6 +40,8 @@ enum Command {
         #[arg(value_enum)]
         source: IngestSource,
     },
+    /// Run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN.
+    Serve,
     /// Fetch a URL (http file/dir, HuggingFace dataset, git, archive) into the ingest tree.
     Fetch {
         /// URL to fetch.
@@ -84,6 +87,9 @@ async fn main() {
                 "Eval complete: {} samples, {} judge-scored, mean voice-fidelity {:.3}",
                 s.n_total, s.n_judge_scored, s.mean_blended
             );
+        }
+        Command::Serve => {
+            serve::run_serve(std::path::Path::new(".")).await.expect("serve");
         }
         Command::Fetch { url, name } => {
             fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref())

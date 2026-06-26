@@ -125,6 +125,22 @@ impl Default for FetchConfig {
     }
 }
 
+fn default_serve_bind() -> String { "127.0.0.1:7777".to_string() }
+
+#[derive(Debug, Deserialize)]
+pub struct ServeConfig {
+    #[serde(default = "default_serve_bind")]
+    pub bind: String,
+    #[serde(default)]
+    pub allow_hosts: Vec<String>,
+}
+
+impl Default for ServeConfig {
+    fn default() -> Self {
+        ServeConfig { bind: default_serve_bind(), allow_hosts: Vec::new() }
+    }
+}
+
 fn default_data_root() -> String { "data".to_string() }
 fn default_dataset_dir() -> String { "data/datasets/unsloth".to_string() }
 
@@ -156,6 +172,8 @@ pub struct KirbyConfig {
     pub eval: Option<EvalConfig>,
     #[serde(default)]
     pub fetch: FetchConfig,
+    #[serde(default)]
+    pub serve: ServeConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -371,6 +389,17 @@ mod tests {
         let cfg: KirbyConfig = toml::from_str("[fetch]\ningest_root = \"dl\"\nmax_bytes = 1000\n").unwrap();
         assert_eq!(cfg.fetch.ingest_root, "dl");
         assert_eq!(cfg.fetch.max_bytes, 1000);
+    }
+
+    #[test]
+    fn serve_defaults_and_override() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.serve.bind, "127.0.0.1:7777");
+        assert!(def.serve.allow_hosts.is_empty());
+
+        let cfg: KirbyConfig = toml::from_str("[serve]\nbind = \"0.0.0.0:9000\"\nallow_hosts = [\"127.0.0.1\"]\n").unwrap();
+        assert_eq!(cfg.serve.bind, "0.0.0.0:9000");
+        assert_eq!(cfg.serve.allow_hosts, vec!["127.0.0.1".to_string()]);
     }
 
     #[test]
