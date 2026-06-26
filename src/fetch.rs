@@ -251,6 +251,33 @@ pub async fn fetch_hf_dataset(
     Ok(FetchResult { handler: "huggingface".to_string(), files, bytes })
 }
 
+fn looks_like_dropbox(url: &str) -> bool {
+    url.to_lowercase().contains("dropbox.com")
+}
+
+fn dropbox_direct_url(url: &str) -> String {
+    if url.contains("dl=0") {
+        url.replace("dl=0", "dl=1")
+    } else if url.contains("dl=1") {
+        url.to_string()
+    } else if url.contains('?') {
+        format!("{url}&dl=1")
+    } else {
+        format!("{url}?dl=1")
+    }
+}
+
+pub async fn fetch_dropbox(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let direct = dropbox_direct_url(url);
+    let r = fetch_http_file(client, &direct, dest, max_bytes).await?;
+    Ok(FetchResult { handler: "dropbox".to_string(), ..r })
+}
+
 fn looks_like_git(url: &str) -> bool {
     let l = url.to_lowercase();
     (l.starts_with("http://") || l.starts_with("https://"))
@@ -276,6 +303,9 @@ pub async fn resolve(
     }
     if looks_like_hf_dataset(url) {
         return fetch_hf_dataset(client, url, dest, max_bytes).await;
+    }
+    if looks_like_dropbox(url) {
+        return fetch_dropbox(client, url, dest, max_bytes).await;
     }
     // an open-directory URL conventionally ends with '/'
     if url.ends_with('/') {
@@ -569,6 +599,30 @@ mod tests {
         let res = download_to_file(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10).await;
         assert!(res.is_err());
         assert!(!dest.exists(), "partial file must be removed");
+    }
+
+    #[test]
+    fn dropbox_url_forces_direct_download() {
+        assert_eq!(dropbox_direct_url("https://www.dropbox.com/s/abc/f.txt?dl=0"),
+                   "https://www.dropbox.com/s/abc/f.txt?dl=1");
+        assert_eq!(dropbox_direct_url("https://www.dropbox.com/s/abc/f.txt"),
+                   "https://www.dropbox.com/s/abc/f.txt?dl=1");
+        assert_eq!(dropbox_direct_url("https://www.dropbox.com/scl/fi/x/f.txt?rlkey=k"),
+                   "https://www.dropbox.com/scl/fi/x/f.txt?rlkey=k&dl=1");
+    }
+
+    #[tokio::test]
+    async fn dropbox_downloads_direct_file() {
+        let port = serve_once(b"dropbox body".to_vec(), true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_db_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // the mock ignores the path; a dropbox-shaped URL on localhost
+        let url = format!("http://127.0.0.1:{port}/s/abc/note.txt?dl=0");
+        let r = fetch_dropbox(&client, &url, &dir, 10000).await.unwrap();
+        assert_eq!(r.handler, "dropbox");
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(dir.join("note.txt")).unwrap(), "dropbox body");
     }
 
     #[tokio::test]
