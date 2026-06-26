@@ -11,7 +11,8 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use crate::config::KirbyConfig;
+use crate::config::{KirbyConfig, load_config};
+use crate::net::{build_client, resolve_proxy};
 
 fn url_host(url: &str) -> Option<String> {
     let after = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
@@ -128,6 +129,40 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ingest", post(ingest))
         .route("/jobs/{id}", get(job_status))
         .with_state(state)
+}
+
+pub fn state_from_config(repo_root: &std::path::Path, token: String) -> std::io::Result<AppState> {
+    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+    let client = build_client(proxy.as_deref())
+        .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+    let allow_hosts = cfg.serve.allow_hosts.clone();
+    Ok(AppState {
+        cfg: Arc::new(cfg),
+        client,
+        repo_root: repo_root.to_path_buf(),
+        jobs: Arc::new(Mutex::new(HashMap::new())),
+        counter: Arc::new(AtomicU64::new(0)),
+        token,
+        allow_hosts,
+    })
+}
+
+pub async fn run_serve(repo_root: &std::path::Path) -> std::io::Result<()> {
+    let token = std::env::var("KIRBY_API_TOKEN").unwrap_or_default();
+    if token.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "KIRBY_API_TOKEN must be set (refusing to start an unauthenticated daemon)",
+        ));
+    }
+    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let bind = cfg.serve.bind.clone();
+    let state = state_from_config(repo_root, token)?;
+    let router = build_router(state);
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    println!("kirby serve listening on {bind}");
+    axum::serve(listener, router).await
 }
 
 pub fn url_is_allowed(url: &str, allow_hosts: &[String]) -> Result<(), String> {
@@ -255,5 +290,62 @@ mod tests {
     fn userinfo_at_host_uses_connect_target() {
         // http://evil.com@127.0.0.1/ connects to 127.0.0.1 (after @), which must be blocked
         assert!(url_is_allowed("http://evil.com@127.0.0.1/x", &[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn ingest_then_job_completes_with_allow_hosts() {
+        use tower::ServiceExt;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // localhost file server (allow_hosts will permit 127.0.0.1)
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 1024];
+                let _ = s.read(&mut b);
+                let body = b"served bytes";
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(body);
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("kirby_serve_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let state = test_state(root.clone(), vec!["127.0.0.1".to_string()]);
+
+        // POST /ingest
+        let body = format!("{{\"url\":\"http://127.0.0.1:{port}/f.txt\",\"name\":\"j\"}}");
+        let req = axum::http::Request::builder().method("POST").uri("/ingest")
+            .header("authorization", "Bearer secret").header("content-type", "application/json")
+            .body(axum::body::Body::from(body)).unwrap();
+        let resp = build_router(state.clone()).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), 202);
+        let txt = body_string(resp).await;
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+        let id = v.get("job_id").unwrap().as_u64().unwrap();
+
+        // poll the job to done (the spawned task shares `state.jobs`)
+        let mut done = false;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let req = axum::http::Request::builder().uri(format!("/jobs/{id}"))
+                .header("authorization", "Bearer secret").body(axum::body::Body::empty()).unwrap();
+            let resp = build_router(state.clone()).oneshot(req).await.unwrap();
+            let j: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+            if j.get("status").and_then(|s| s.as_str()) == Some("done") { done = true; break; }
+        }
+        assert!(done, "job did not reach done");
+        assert_eq!(std::fs::read_to_string(root.join("data/ingest/j/f.txt")).unwrap(), "served bytes");
+    }
+
+    #[test]
+    fn state_from_config_requires_token_at_callsite() {
+        // run_serve enforces token presence; state_from_config itself accepts a token string.
+        let st = state_from_config(&std::env::temp_dir(), "tok".to_string()).unwrap();
+        assert_eq!(st.token, "tok");
     }
 }
