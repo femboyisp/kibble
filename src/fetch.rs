@@ -297,6 +297,21 @@ fn count_files(dir: &Path) -> usize {
     n
 }
 
+/// Stage a URL into `<ingest_root>/<slug>/` using the configured proxy + cap. Shared by the
+/// `kirby fetch` CLI and the serve job task.
+pub async fn stage_url(
+    repo_root: &Path,
+    cfg: &crate::config::KirbyConfig,
+    client: &reqwest::Client,
+    url: &str,
+    name: Option<&str>,
+) -> std::io::Result<FetchResult> {
+    let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+    let slug = name.map(|s| s.to_string()).unwrap_or_else(|| cache_slug(url));
+    let dest = repo_root.join(&cfg.fetch.ingest_root).join(&slug);
+    resolve(client, url, &dest, cfg.fetch.max_bytes, proxy.as_deref()).await
+}
+
 pub async fn run_fetch(
     repo_root: &Path,
     url: &str,
@@ -306,13 +321,10 @@ pub async fn run_fetch(
     let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
     let client = build_client(proxy.as_deref())
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+    let result = stage_url(repo_root, &cfg, &client, url, name).await?;
     let slug = name.map(|s| s.to_string()).unwrap_or_else(|| cache_slug(url));
     let dest = repo_root.join(&cfg.fetch.ingest_root).join(&slug);
-    let result = resolve(&client, url, &dest, cfg.fetch.max_bytes, proxy.as_deref()).await?;
-    println!(
-        "Fetched [{}]: {} files, {} bytes -> {}",
-        result.handler, result.files, result.bytes, dest.display()
-    );
+    println!("Fetched [{}]: {} files, {} bytes -> {}", result.handler, result.files, result.bytes, dest.display());
     Ok(result)
 }
 
