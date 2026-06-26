@@ -97,19 +97,16 @@ async fn ingest(State(state): State<AppState>, headers: HeaderMap, Json(req): Js
     let st = state.clone();
     let url = req.url.clone();
     let name = req.name.clone();
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async move {
-            if let Some(j) = st.jobs.lock().unwrap().get_mut(&id) { j.status = JobStatus::Running; }
-            let res = crate::fetch::stage_url(&st.repo_root, &st.cfg, &st.client, &url, name.as_deref()).await;
-            let mut jobs = st.jobs.lock().unwrap();
-            if let Some(j) = jobs.get_mut(&id) {
-                match res {
-                    Ok(r) => { j.status = JobStatus::Done; j.handler = Some(r.handler); j.files = r.files; j.bytes = r.bytes; }
-                    Err(e) => { j.status = JobStatus::Error; j.error = Some(e.to_string()); }
-                }
+    tokio::spawn(async move {
+        if let Some(j) = st.jobs.lock().unwrap().get_mut(&id) { j.status = JobStatus::Running; }
+        let res = crate::fetch::stage_url(&st.repo_root, &st.cfg, &st.client, &url, name.as_deref()).await;
+        let mut jobs = st.jobs.lock().unwrap();
+        if let Some(j) = jobs.get_mut(&id) {
+            match res {
+                Ok(r) => { j.status = JobStatus::Done; j.handler = Some(r.handler); j.files = r.files; j.bytes = r.bytes; }
+                Err(e) => { j.status = JobStatus::Error; j.error = Some(e.to_string()); }
             }
-        });
+        }
     });
 
     (StatusCode::ACCEPTED, Json(serde_json::json!({ "job_id": id }))).into_response()

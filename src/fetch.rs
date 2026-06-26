@@ -176,20 +176,24 @@ pub async fn fetch_http_dir(
         .map_err(|e| std::io::Error::other(format!("list read failed: {e}")))?;
 
     let base = if url.ends_with('/') { url.to_string() } else { format!("{url}/") };
-    let sel = Selector::parse("a").unwrap();
-    let doc = Html::parse_document(&html);
+    // Collect hrefs into owned Strings, then drop the DOM before the await loop (keeps the future Send).
+    let hrefs: Vec<String> = {
+        let doc = Html::parse_document(&html);
+        let sel = Selector::parse("a").unwrap();
+        doc.select(&sel)
+            .filter_map(|a| a.value().attr("href").map(|h| h.to_string()))
+            .collect()
+    };
     let mut files = 0;
     let mut bytes = 0u64;
-    for a in doc.select(&sel) {
-        let Some(href) = a.value().attr("href") else { continue };
-        // skip parent, absolute external, query/anchor, and directory links
+    for href in hrefs {
         if href.starts_with("..") || href.starts_with('?') || href.starts_with('#')
             || href.starts_with('/') || href.contains("://") || href.ends_with('/')
         {
             continue;
         }
         let file_url = format!("{base}{href}");
-        let target = dest.join(filename_from_url(href));
+        let target = dest.join(filename_from_url(&href));
         match download_to_file(client, &file_url, &target, max_bytes).await {
             Ok(n) => { files += 1; bytes += n; }
             Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
