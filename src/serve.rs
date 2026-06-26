@@ -20,6 +20,10 @@ fn ip_is_blocked(ip: &IpAddr) -> bool {
                 || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()
         }
         IpAddr::V6(v6) => {
+            // IPv4-mapped (::ffff:a.b.c.d) targets a v4 address — classify it as v4.
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return ip_is_blocked(&IpAddr::V4(v4));
+            }
             v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()
                 // unique-local fc00::/7 and link-local fe80::/10
                 || (v6.segments()[0] & 0xfe00) == 0xfc00
@@ -74,5 +78,19 @@ mod tests {
     #[test]
     fn rejects_unresolvable_host() {
         assert!(url_is_allowed("http://no.such.host.invalid./x", &[]).is_err());
+    }
+
+    #[test]
+    fn rejects_ipv4_mapped_ipv6_loopback() {
+        // ::ffff:127.0.0.1 must be blocked (maps to 127.0.0.1)
+        assert!(url_is_allowed("http://[::ffff:127.0.0.1]/x", &[]).is_err());
+        // ::ffff:10.0.0.1 (mapped private) blocked too
+        assert!(url_is_allowed("http://[::ffff:10.0.0.1]/x", &[]).is_err());
+    }
+
+    #[test]
+    fn userinfo_at_host_uses_connect_target() {
+        // http://evil.com@127.0.0.1/ connects to 127.0.0.1 (after @), which must be blocked
+        assert!(url_is_allowed("http://evil.com@127.0.0.1/x", &[]).is_err());
     }
 }
