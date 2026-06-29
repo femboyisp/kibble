@@ -8,7 +8,7 @@ use crate::git::{cache_slug, clone_repo};
 use crate::net::resolve_proxy;
 use crate::text::{chunk_text, pick_template, split_bucket, topic_from_title};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 pub const SYSTEM_PROMPT: &str = "You are a knowledgeable assistant. Answer accurately and concisely, with clear structure and no filler.";
@@ -154,6 +154,65 @@ fn escape_non_ascii(s: &str) -> String {
         }
     }
     out
+}
+
+pub struct RowWithMeta {
+    pub row: Row,
+    pub doc_id: String,
+    pub source: String,
+    pub raw: bool,
+}
+
+#[derive(Default)]
+pub struct SplitRows {
+    pub clean: Vec<Row>,
+    pub raw: Vec<Row>,
+}
+
+pub struct CuratedSplits {
+    pub train: SplitRows,
+    pub valid: SplitRows,
+    pub test: SplitRows,
+    pub sources: Vec<(String, usize, usize, usize)>,
+    pub dropped_duplicates: usize,
+}
+
+fn norm_answer(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// The dedup/split key: last assistant content, cleaned for clean rows (to match what `write_split`
+/// writes and `eval` reads) / verbatim for raw rows, then normalized.
+pub fn answer_key(row: &Row, raw: bool) -> String {
+    let a = row.messages.iter().rev()
+        .find(|m| m.role == "assistant")
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    let content = if raw { a } else { clean_text(&a) };
+    norm_answer(&content)
+}
+
+pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -> CuratedSplits {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut dropped = 0usize;
+    let (mut train, mut valid, mut test) = (SplitRows::default(), SplitRows::default(), SplitRows::default());
+    let mut counts: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    for rm in rows {
+        let key = answer_key(&rm.row, rm.raw);
+        if cfg.dedup && !key.is_empty() && !seen.insert(key.clone()) {
+            dropped += 1;
+            continue;
+        }
+        let bucket_input = if cfg.leakage_safe_split && !key.is_empty() { key.as_str() } else { rm.doc_id.as_str() };
+        let b = split_bucket(bucket_input);
+        let entry = counts.entry(rm.source.clone()).or_insert((0, 0, 0));
+        let slot = if b < 78 { entry.0 += 1; &mut train }
+                   else if b < 90 { entry.1 += 1; &mut valid }
+                   else { entry.2 += 1; &mut test };
+        if rm.raw { slot.raw.push(rm.row) } else { slot.clean.push(rm.row) }
+    }
+    let sources = counts.into_iter().map(|(n, (t, v, te))| (n, t, v, te)).collect();
+    CuratedSplits { train, valid, test, sources, dropped_duplicates: dropped }
 }
 
 pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
@@ -430,6 +489,63 @@ fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()
 mod tests {
     use super::*;
     use crate::corpus::Document;
+
+    fn mkrow(assistant: &str) -> Row {
+        Row { messages: vec![
+            Msg { role: "user".into(), content: "q".into() },
+            Msg { role: "assistant".into(), content: assistant.into() },
+        ]}
+    }
+    fn rwm(assistant: &str, doc_id: &str, source: &str, raw: bool) -> RowWithMeta {
+        RowWithMeta { row: mkrow(assistant), doc_id: doc_id.into(), source: source.into(), raw }
+    }
+
+    #[test]
+    fn answer_key_normalizes_and_cleans() {
+        // raw=true → verbatim (only normalized); raw=false → clean_text applied
+        assert_eq!(answer_key(&mkrow("  Hello   World "), true), "hello world");
+    }
+
+    #[test]
+    fn curate_dedups_keeps_first() {
+        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true };
+        let rows = vec![
+            rwm("Same Answer", "d1", "s", false),
+            rwm("same   answer", "d2", "s", false), // dup by normalized key
+            rwm("different", "d3", "s", false),
+        ];
+        let c = curate_split(rows, &cfg);
+        let total = c.train.clean.len()+c.valid.clean.len()+c.test.clean.len();
+        assert_eq!(total, 2);
+        assert_eq!(c.dropped_duplicates, 1);
+    }
+
+    #[test]
+    fn curate_leakage_safe_colocates_same_answer() {
+        // dedup off so both survive; same answer + different doc_id must land in the SAME split
+        let cfg = crate::config::CurateConfig { dedup: false, leakage_safe_split: true };
+        let rows = vec![ rwm("identical answer text", "docA", "s", false),
+                         rwm("identical answer text", "docB", "s", false) ];
+        let c = curate_split(rows, &cfg);
+        let in_train = c.train.clean.len();
+        // both in one split → that split has 2, others 0
+        assert!(in_train == 2 || c.valid.clean.len() == 2 || c.test.clean.len() == 2);
+        assert_eq!(in_train + c.valid.clean.len() + c.test.clean.len(), 2);
+    }
+
+    #[test]
+    fn curate_raw_partition_and_sources() {
+        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true };
+        let rows = vec![ rwm("alpha beta gamma", "d1", "src1", false),
+                         rwm("delta epsilon zeta", "d2", "src2", true) ];
+        let c = curate_split(rows, &cfg);
+        let raw_total = c.train.raw.len()+c.valid.raw.len()+c.test.raw.len();
+        let clean_total = c.train.clean.len()+c.valid.clean.len()+c.test.clean.len();
+        assert_eq!(raw_total, 1);
+        assert_eq!(clean_total, 1);
+        let names: Vec<&str> = c.sources.iter().map(|(n,_,_,_)| n.as_str()).collect();
+        assert!(names.contains(&"src1") && names.contains(&"src2"));
+    }
 
     fn doc(source: &str, text: &str) -> Document {
         Document {

@@ -34,6 +34,17 @@ pub struct NetworkConfig {
     pub proxy: Option<String>,
 }
 
+fn default_true() -> bool { true }
+
+#[derive(Debug, Deserialize)]
+pub struct CurateConfig {
+    #[serde(default = "default_true")] pub dedup: bool,
+    #[serde(default = "default_true")] pub leakage_safe_split: bool,
+}
+impl Default for CurateConfig {
+    fn default() -> Self { CurateConfig { dedup: true, leakage_safe_split: true } }
+}
+
 fn default_pack_name() -> String { "bundle".to_string() }
 fn default_pack_staging() -> String { "kaggle/dataset-staging".to_string() }
 fn default_pack_splits() -> Vec<String> { vec!["train".to_string(), "valid".to_string()] }
@@ -304,6 +315,8 @@ pub struct KirbyConfig {
     pub extract: ExtractConfig,
     #[serde(default)]
     pub caps: CapsConfig,
+    #[serde(default)]
+    pub curate: CurateConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -569,6 +582,16 @@ mod tests {
         assert_eq!(def.caps.max_bytes, 524_288_000);
         let cfg: KirbyConfig = toml::from_str("[caps]\nroot = \"/tmp/caps\"\n").unwrap();
         assert_eq!(cfg.caps.root, "/tmp/caps");
+    }
+
+    #[test]
+    fn curate_config_defaults_and_override() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert!(def.curate.dedup);
+        assert!(def.curate.leakage_safe_split);
+        let cfg: KirbyConfig = toml::from_str("[curate]\nleakage_safe_split = false\n").unwrap();
+        assert!(cfg.curate.dedup); // unspecified keeps default
+        assert!(!cfg.curate.leakage_safe_split);
     }
 
     #[test]
