@@ -70,42 +70,50 @@ pub struct PackConfig {
 }
 
 fn default_eval_out() -> String { "eval/report".to_string() }
-fn default_anchors() -> usize { 4 }
-fn default_judge_weight() -> f64 { 0.7 }
-fn default_judge_backend() -> String { "anthropic".to_string() }
-fn default_reference_max() -> usize { 2000 }
+fn default_eval_method() -> String { "sft".to_string() }
+fn d_min_rows() -> usize { 50 }
+fn d_max_malformed() -> f64 { 0.0 }
+fn d_max_dup() -> f64 { 0.02 }
+fn d_max_leak() -> f64 { 0.0 }
+fn d_max_short() -> f64 { 0.10 }
+fn d_max_degen() -> f64 { 0.01 }
+fn d_max_source_share() -> f64 { 0.60 }
+fn d_min_distinct2() -> f64 { 0.30 }
+fn d_short_char_min() -> usize { 20 }
 
 #[derive(Debug, Deserialize)]
-pub struct GenerateConfig {
-    pub base_url: String,
-    pub model: String,
+pub struct EvalThresholds {
+    #[serde(default = "d_min_rows")] pub min_rows: usize,
+    #[serde(default = "d_max_malformed")] pub max_malformed_rate: f64,
+    #[serde(default = "d_max_dup")] pub max_duplicate_rate: f64,
+    #[serde(default = "d_max_leak")] pub max_leakage_rate: f64,
+    #[serde(default = "d_max_short")] pub max_short_rate: f64,
+    #[serde(default = "d_max_degen")] pub max_degenerate_rate: f64,
+    #[serde(default = "d_max_source_share")] pub max_source_share: f64,
+    #[serde(default = "d_min_distinct2")] pub min_distinct2: f64,
+    #[serde(default = "d_short_char_min")] pub short_char_min: usize,
 }
-
-#[derive(Debug, Deserialize)]
-pub struct JudgeConfig {
-    #[serde(default = "default_judge_backend")]
-    pub backend: String,
-    pub model: String,
-    #[serde(default)]
-    pub base_url: String,
+impl Default for EvalThresholds {
+    fn default() -> Self {
+        EvalThresholds {
+            min_rows: d_min_rows(), max_malformed_rate: d_max_malformed(), max_duplicate_rate: d_max_dup(),
+            max_leakage_rate: d_max_leak(), max_short_rate: d_max_short(), max_degenerate_rate: d_max_degen(),
+            max_source_share: d_max_source_share(), min_distinct2: d_min_distinct2(), short_char_min: d_short_char_min(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct EvalConfig {
-    pub prompts: String,
-    pub samples: String,
-    pub reference: String,
-    #[serde(default = "default_eval_out")]
-    pub out: String,
-    #[serde(default = "default_anchors")]
-    pub anchors: usize,
-    #[serde(default = "default_judge_weight")]
-    pub judge_weight: f64,
-    #[serde(default = "default_reference_max")]
-    pub reference_max: usize,
-    #[serde(default)]
-    pub generate: Option<GenerateConfig>,
-    pub judge: JudgeConfig,
+    #[serde(default)] pub dataset_dir: Option<String>,
+    #[serde(default = "default_eval_out")] pub out: String,
+    #[serde(default = "default_eval_method")] pub method: String,
+    #[serde(default)] pub thresholds: EvalThresholds,
+}
+impl Default for EvalConfig {
+    fn default() -> Self {
+        EvalConfig { dataset_dir: None, out: default_eval_out(), method: default_eval_method(), thresholds: EvalThresholds::default() }
+    }
 }
 
 fn default_pdf_render_cli() -> String { "pdftoppm".to_string() }
@@ -480,26 +488,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_eval_table() {
-        let toml = r#"
-            [eval]
-            prompts = "eval/prompts.json"
-            samples = "eval/samples.jsonl"
-            reference = "data/datasets/unsloth/test.jsonl"
-
-            [eval.judge]
-            backend = "anthropic"
-            model = "claude-sonnet-4-6"
-        "#;
-        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+    fn eval_config_defaults_and_override() {
+        let cfg: KirbyConfig = toml::from_str("[eval]\n").unwrap();
         let e = cfg.eval.unwrap();
-        assert_eq!(e.prompts, "eval/prompts.json");
-        assert_eq!(e.out, "eval/report"); // default
-        assert_eq!(e.anchors, 4); // default
-        assert_eq!(e.reference_max, 2000); // default
-        assert!((e.judge_weight - 0.7).abs() < 1e-9); // default
-        assert_eq!(e.judge.backend, "anthropic");
-        assert!(e.generate.is_none());
+        assert_eq!(e.method, "sft");
+        assert_eq!(e.out, "eval/report");
+        assert!(e.dataset_dir.is_none());
+        assert_eq!(e.thresholds.max_duplicate_rate, 0.02);
+        let o: KirbyConfig = toml::from_str("[eval]\ndataset_dir=\"d\"\n[eval.thresholds]\nmax_duplicate_rate=0.05\n").unwrap();
+        let e = o.eval.unwrap();
+        assert_eq!(e.dataset_dir.as_deref(), Some("d"));
+        assert_eq!(e.thresholds.max_duplicate_rate, 0.05);
+        assert_eq!(e.thresholds.min_rows, 50);
     }
 
     #[test]

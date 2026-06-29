@@ -40,8 +40,12 @@ enum Command {
     Build,
     /// Pack the build output into a Kaggle dataset bundle (reads [pack] in kirby.toml).
     Pack,
-    /// Dataset-quality report (reads [eval] in kirby.toml; being repurposed from voice-fidelity).
-    Eval,
+    /// Grade the built dataset's quality (SFT readiness + dedup/leakage/length/balance/diversity).
+    Eval {
+        /// Exit nonzero if the dataset fails the quality gate.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Ingest local sources (twitter, textfiles) into data/raw/local/.
     Ingest {
         /// Which source to ingest.
@@ -134,12 +138,14 @@ async fn main() {
         Command::Pack => {
             pack::run_pack(std::path::Path::new(".")).expect("pack");
         }
-        Command::Eval => {
-            let s = eval::run_eval(std::path::Path::new(".")).await.expect("eval");
+        Command::Eval { strict } => {
+            let r = eval::run_eval(std::path::Path::new("."), strict).expect("eval");
             println!(
-                "Eval complete: {} samples, {} judge-scored, mean voice-fidelity {:.3}",
-                s.n_total, s.n_judge_scored, s.mean_blended
+                "Dataset quality: {}/100 — {} ({} rows · dup {:.1}% · leakage {:.1}% · short {:.1}%)",
+                r.quality_score, if r.overall { "PASS" } else { "FAIL" },
+                r.total_rows, r.duplicate_rate * 100.0, r.leakage_rate * 100.0, r.short_rate * 100.0
             );
+            if strict && !r.overall { std::process::exit(1); }
         }
         Command::Serve => {
             serve::run_serve(std::path::Path::new(".")).await.expect("serve");
