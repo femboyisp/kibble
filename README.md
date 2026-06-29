@@ -1,6 +1,15 @@
+<div align="center">
+
+<img src="assets/kirby.gif" alt="Kirby" width="180">
+
 # kirby
 
-**A fast Rust ingestion & dataset toolkit — consume anything, turn it into training data.**
+**A fast Rust ingestion & dataset toolkit — consume anything, gain its powers.**
+
+</div>
+
+> Named after [Kirby](https://en.wikipedia.org/wiki/Kirby_(character)): inhale whatever you point
+> it at, **copy its ability** (extract its content), and **cook** it into a dataset. 🌟
 
 `kirby` acquires content from almost anywhere (local files, git repos, websites, HuggingFace
 datasets, file hosts, archives), cleans and catalogs it, builds chat-format training JSONL,
@@ -93,6 +102,8 @@ deterministic heuristic voice profile + a configurable LLM judge (Anthropic or O
 anchored on real held-out posts. Writes `report.json` + `report.md`. Keys come from env only.
 
 ## Extract
+
+<img src="assets/kirby-chef.gif" alt="Chef Kirby cooking" width="120" align="right">
 
 `kirby extract <path|dir>` turns artifacts into clean text (the "gain its powers" layer),
 staged under `data/extracted/` for `build` to consume (`fetch → extract → build`):
