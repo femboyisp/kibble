@@ -17,6 +17,7 @@ mod ingest;
 mod text;
 mod pack;
 mod fetch;
+mod extract;
 
 #[derive(Parser)]
 #[command(name = "kirby", about = "Style-tuning data toolkit")]
