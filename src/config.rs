@@ -125,6 +125,27 @@ impl Default for PdfConfig {
     }
 }
 
+fn default_video_cli() -> String { "ffmpeg".to_string() }
+fn default_office_cli() -> String { "pandoc".to_string() }
+
+#[derive(Debug, Deserialize)]
+pub struct VideoConfig {
+    #[serde(default = "default_video_cli")]
+    pub cli: String,
+}
+impl Default for VideoConfig {
+    fn default() -> Self { VideoConfig { cli: default_video_cli() } }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OfficeConfig {
+    #[serde(default = "default_office_cli")]
+    pub cli: String,
+}
+impl Default for OfficeConfig {
+    fn default() -> Self { OfficeConfig { cli: default_office_cli() } }
+}
+
 fn default_extract_out() -> String { "data/extracted".to_string() }
 fn default_extract_max_bytes() -> u64 { 524_288_000 }
 
@@ -170,6 +191,10 @@ pub struct ExtractConfig {
     pub web: ExtractWebConfig,
     #[serde(default)]
     pub pdf: PdfConfig,
+    #[serde(default)]
+    pub video: VideoConfig,
+    #[serde(default)]
+    pub office: OfficeConfig,
 }
 
 impl Default for ExtractConfig {
@@ -181,6 +206,8 @@ impl Default for ExtractConfig {
             transcribe: TranscribeConfig::default(),
             web: ExtractWebConfig::default(),
             pdf: PdfConfig::default(),
+            video: VideoConfig::default(),
+            office: OfficeConfig::default(),
         }
     }
 }
@@ -506,6 +533,17 @@ mod tests {
         let cfg: KirbyConfig = toml::from_str("[extract.pdf]\nrender_cli = \"mutool\"\nmin_chars = 10\n").unwrap();
         assert_eq!(cfg.extract.pdf.render_cli, "mutool");
         assert_eq!(cfg.extract.pdf.min_chars, 10);
+    }
+
+    #[test]
+    fn extract_video_office_defaults_and_override() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.extract.video.cli, "ffmpeg");
+        assert_eq!(def.extract.office.cli, "pandoc");
+
+        let cfg: KirbyConfig = toml::from_str("[extract.video]\ncli = \"avconv\"\n\n[extract.office]\ncli = \"soffice\"\n").unwrap();
+        assert_eq!(cfg.extract.video.cli, "avconv");
+        assert_eq!(cfg.extract.office.cli, "soffice");
     }
 
     #[test]

@@ -1,6 +1,21 @@
+<div align="center">
+
+<img src="assets/kirby.gif" alt="Kirby" width="180">
+
 # kirby
 
-**A fast Rust ingestion & dataset toolkit — consume anything, turn it into training data.**
+**A fast Rust ingestion & dataset toolkit — consume anything, gain its powers.**
+
+![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
+![tests](https://img.shields.io/badge/tests-148%20passing-FF9CCB)
+![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
+![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
+![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
+
+</div>
+
+> Named after [Kirby](https://en.wikipedia.org/wiki/Kirby_(character)): inhale whatever you point
+> it at, **copy its ability** (extract its content), and **cook** it into a dataset. 🌟
 
 `kirby` acquires content from almost anywhere (local files, git repos, websites, HuggingFace
 datasets, file hosts, archives), cleans and catalogs it, builds chat-format training JSONL,
@@ -23,6 +38,7 @@ cargo build --release   # binary at target/release/kirby
 kirby clean                 # apply the text-cleaning rules to stdin → stdout
 kirby ingest <source>       # pull a local source (twitter archive, textfiles) into data/raw/me/
 kirby fetch <url> [--name]  # download/resolve a URL into data/ingest/<slug>/ (see Handlers)
+kirby extract <path|dir>    # turn artifacts → text (OCR / transcription / PDF / video / office) into data/extracted/
 kirby build                 # raw docs + configured sources → train/valid/test JSONL + catalog + stats
 kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
 kirby eval                  # score a trained adapter's voice fidelity (heuristic + LLM judge)
@@ -30,6 +46,19 @@ kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{
 ```
 
 The full loop: **fetch/ingest → build → pack → train (Kaggle/Unsloth) → eval.**
+
+### Copy abilities
+
+Every command is one of Kirby's abilities — point him at something and he gains its power:
+
+| Command | Ability | What it does |
+|---------|---------|--------------|
+| `fetch` / `serve` | 💨 **Inhale** | sucks in whatever you point it at (URLs, repos, datasets, file hosts) |
+| `extract` | ⭐ **Copy** | gains the artifact's power — OCR / transcription / PDF / video / office → text |
+| `clean` | 🌬️ **Star Spit** | spits out the junk (mentions, URLs, hashtags, zero-width) |
+| `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset |
+| `pack` | 🎁 **Mix** | bundles the meal for Kaggle/Unsloth training |
+| `eval` | 🌟 **Star Rod** | scores how well the trained model sounds like you |
 
 ## Sources (`kirby.toml`)
 
@@ -62,8 +91,10 @@ Auto-detection covers: **dataset** (`.jsonl`), **codebase** (git URL or code dir
 
 ## Handlers (`kirby fetch` / the serve API)
 
+<img src="assets/kirby-inhale.gif" alt="Kirby inhaling" width="120" align="right">
+
 `fetch` and `/ingest` route a URL to the right downloader, staging the result into the ingest
-tree for `build` to consume:
+tree for `build` to consume — point kirby at a link and it inhales it:
 
 - **git** — shallow clone (proxy-aware, argv-guarded)
 - **HuggingFace dataset** — list + download via the hub API
@@ -75,6 +106,10 @@ tree for `build` to consume:
 Every download is size-capped and writes traversal-safe filenames.
 
 ## Serve API
+
+<img src="assets/kirby-warpstar.gif" alt="Kirby on a Warp Star" width="120" align="right">
+
+The Warp Star — point automation at it and jobs come riding in:
 
 ```bash
 KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a token
@@ -91,7 +126,28 @@ KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a to
 deterministic heuristic voice profile + a configurable LLM judge (Anthropic or OpenAI-compatible)
 anchored on real held-out posts. Writes `report.json` + `report.md`. Keys come from env only.
 
+## Extract
+
+<img src="assets/kirby-chef.gif" alt="Chef Kirby cooking" width="120" align="right">
+
+`kirby extract <path|dir>` turns artifacts into clean text (the "gain its powers" layer),
+staged under `data/extracted/` for `build` to consume (`fetch → extract → build`):
+
+- **image → OCR** and **audio → transcription** via a configured OpenAI-compatible endpoint
+  (e.g. an Unlimited-OCR / Whisper server), with a local-CLI fallback (`tesseract`, `whisper`)
+- **PDF** — text-layer via `pdf-extract`; scanned/sparse PDFs render with `pdftoppm` → OCR
+- **video** — `ffmpeg` pulls the audio track → transcription
+- **office** (docx/odt/…) — `pandoc` → plain text
+- **html/text** — main-text extraction / passthrough
+
+Each backend tries the endpoint, then a CLI, then errors clearly. Keys come from env only;
+CLIs are invoked via arg-vectors with canonicalized paths (no shell, no flag injection); inputs
+are size-capped. Configure under `[extract]` / `[extract.ocr]` / `[extract.transcribe]` /
+`[extract.pdf]` / `[extract.video]` / `[extract.office]`.
+
 ## Cleaning rules
+
+<img src="assets/kirby-clean.png" alt="Cleaning Kirby" width="120" align="right">
 
 `clean` strips, in order: zero-width/replacement chars; `@mentions` (emails preserved);
 `http(s)://` URLs; `#hashtags`, `$TICKERS`, `r/subreddits`; Discord invites; brackets left empty
@@ -99,13 +155,22 @@ after stripping — then normalizes whitespace.
 
 ## Roadmap
 
-`kirby` is growing into a full **consume-anything** platform. Shipped: acquisition (fetch/serve +
-handlers), build/pack/eval. Next: a **pluggable extractor** (OCR / transcription / doc-parse →
-text), discovery + crawl, embeddings + smarter auto-classify, a tunable training mix, RAG (text +
-visual), and an auto-tune harness with observability. See the design specs for the layered
-roadmap.
+<img src="assets/kirby-1up.png" alt="1UP" width="80" align="right">
+
+`kirby` is a **consume-anything** ingestion & dataset platform built as a layered stack
+(discover → acquire → extract → understand → curate → retrieve → tune). **Shipped:** acquisition
+(`fetch`/`serve` + handlers incl. git/HuggingFace/Dropbox/Drive/MediaFire/gofile/mega), the
+full extractor (`extract`: OCR / transcription / PDF / video / office), and `build`/`pack`/`eval`.
+**Next:** discovery + crawl, embeddings + smarter auto-classify, a tunable training mix, RAG
+(text + visual), and an auto-tune harness with observability. See `CHANGELOG.md` and the design
+specs for the layered roadmap.
 
 ## Development
+
+<img src="assets/maxim-tomato.png" alt="Maxim Tomato" width="90" align="right">
+
+A Maxim Tomato keeps kirby at full health — **148 tests**, all offline (localhost mocks + stub
+binaries, no real network/tools), clippy clean:
 
 ```bash
 cargo test       # offline tests (no network/external tools — localhost mocks + stub binaries)

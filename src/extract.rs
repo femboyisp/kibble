@@ -1,5 +1,13 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use base64::Engine as _;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Canonicalize a path to absolute so it can never be misread as a CLI flag (argv injection guard).
+fn safe_cli_path(p: &Path) -> std::path::PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum ArtifactKind {
@@ -76,7 +84,7 @@ async fn ocr_endpoint(
 
 fn ocr_cli(cli: &str, path: &Path) -> std::io::Result<String> {
     // Convention: `<cli> <image> stdout` prints recognized text to stdout (tesseract-style).
-    let out = std::process::Command::new(cli).arg(path).arg("stdout").output()?;
+    let out = std::process::Command::new(cli).arg(safe_cli_path(path)).arg("stdout").output()?;
     if !out.status.success() {
         return Err(std::io::Error::other(format!("ocr cli failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
@@ -122,7 +130,7 @@ async fn transcribe_endpoint(
 
 fn transcribe_cli(cli: &str, path: &Path) -> std::io::Result<String> {
     // Convention: `<cli> <audio>` prints the transcript to stdout.
-    let out = std::process::Command::new(cli).arg(path).output()?;
+    let out = std::process::Command::new(cli).arg(safe_cli_path(path)).output()?;
     if !out.status.success() {
         return Err(std::io::Error::other(format!("transcribe cli failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
@@ -167,10 +175,8 @@ pub async fn extract_one(
         }
         ArtifactKind::Text => std::fs::read_to_string(path).unwrap_or_default(),
         ArtifactKind::Pdf => extract_pdf(client, cfg, path).await?,
-        ArtifactKind::Video | ArtifactKind::Office => {
-            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
-                format!("{:?} extraction is not available yet (phase 3.3): {}", kind, path.display())));
-        }
+        ArtifactKind::Video => extract_video(client, cfg, path).await?,
+        ArtifactKind::Office => extract_office(cfg, path)?,
     };
     Ok(ExtractedDoc { text, kind })
 }
@@ -237,12 +243,12 @@ async fn pdf_render_ocr(
         return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
             format!("no pdf render backend for {}", path.display())));
     }
-    let tmp = std::env::temp_dir().join(format!("kirby_pdf_{}_{}", std::process::id(), path.file_stem().and_then(|s| s.to_str()).unwrap_or("doc")));
+    let tmp = std::env::temp_dir().join(format!("kirby_pdf_{}_{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let prefix = tmp.join("page");
     let out = std::process::Command::new(&cfg.pdf.render_cli)
-        .arg("-png").arg(path).arg(&prefix).output()?;
+        .arg("-png").arg(safe_cli_path(path)).arg(&prefix).output()?;
     if !out.status.success() {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(std::io::Error::other(format!("pdf render failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
@@ -299,6 +305,52 @@ fn pdf_text_layer(path: &Path) -> Option<String> {
         Ok(t) if !t.trim().is_empty() => Some(t),
         _ => None,
     }
+}
+
+pub async fn extract_video(
+    client: &reqwest::Client,
+    cfg: &crate::config::ExtractConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    if cfg.video.cli.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+            format!("no video backend for {}", path.display())));
+    }
+    let tmp = std::env::temp_dir().join(format!("kirby_vid_{}_{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    let audio = tmp.join("audio.wav");
+    // <cli> -y -i <video> -vn <audio.wav>  (strip video, write audio; output path last)
+    let out = std::process::Command::new(&cfg.video.cli)
+        .arg("-y").arg("-i").arg(safe_cli_path(path)).arg("-vn").arg(&audio).output()?;
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(std::io::Error::other(format!("video audio-extract failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    if !audio.is_file() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(std::io::Error::other(format!("no audio extracted from {}", path.display())));
+    }
+    let text = transcribe_audio(client, &cfg.transcribe, &audio).await;
+    let _ = std::fs::remove_dir_all(&tmp);
+    text
+}
+
+pub fn extract_office(
+    cfg: &crate::config::ExtractConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    if cfg.office.cli.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+            format!("no office backend for {}", path.display())));
+    }
+    // <cli> <file> -t plain  → plain text on stdout (pandoc convention)
+    let out = std::process::Command::new(&cfg.office.cli)
+        .arg(safe_cli_path(path)).arg("-t").arg("plain").output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!("office convert failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -523,6 +575,57 @@ startxref\n404\n\
         };
         let client = crate::net::build_client(None).unwrap();
         assert!(extract_pdf(&client, &cfg, &pdf).await.is_err(), "all-pages-fail must error, not return empty");
+    }
+
+    #[tokio::test]
+    async fn extract_video_pulls_audio_and_transcribes() {
+        let dir = std::env::temp_dir().join(format!("kirby_vid_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let vid = dir.join("clip.mp4"); std::fs::write(&vid, b"fake video bytes").unwrap();
+        // stub ffmpeg: write a fake audio file at the LAST arg (the output path)
+        let ff = dir.join("stub_ffmpeg.sh");
+        std::fs::write(&ff, "#!/bin/sh\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\nprintf 'fakewav' > \"$last\"\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&ff).status().unwrap();
+        // stub transcribe cli: echo canned transcript
+        let tr = dir.join("stub_tr.sh");
+        std::fs::write(&tr, "#!/bin/sh\necho 'VIDEO TRANSCRIPT'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&tr).status().unwrap();
+
+        let cfg = crate::config::ExtractConfig {
+            video: crate::config::VideoConfig { cli: ff.to_string_lossy().into_owned() },
+            transcribe: crate::config::TranscribeConfig { base_url: String::new(), model: String::new(), cli: tr.to_string_lossy().into_owned() },
+            ..Default::default()
+        };
+        let client = crate::net::build_client(None).unwrap();
+        let text = extract_video(&client, &cfg, &vid).await.unwrap();
+        assert!(text.contains("VIDEO TRANSCRIPT"), "expected transcription of extracted audio, got: {text}");
+    }
+
+    #[test]
+    fn extract_office_converts_to_text() {
+        let dir = std::env::temp_dir().join(format!("kirby_off_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("report.docx"); std::fs::write(&doc, b"fake docx bytes").unwrap();
+        // stub office converter: echo plain text (ignores args)
+        let pd = dir.join("stub_pandoc.sh");
+        std::fs::write(&pd, "#!/bin/sh\necho 'OFFICE PLAIN TEXT'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&pd).status().unwrap();
+        let cfg = crate::config::ExtractConfig {
+            office: crate::config::OfficeConfig { cli: pd.to_string_lossy().into_owned() },
+            ..Default::default()
+        };
+        let text = extract_office(&cfg, &doc).unwrap();
+        assert!(text.contains("OFFICE PLAIN TEXT"), "expected converted office text, got: {text}");
+    }
+
+    #[test]
+    fn safe_cli_path_makes_absolute() {
+        let dir = std::env::temp_dir().join(format!("kirby_safearg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("-dashname.txt"); std::fs::write(&f, b"x").unwrap();
+        let safe = safe_cli_path(&f);
+        assert!(safe.is_absolute(), "safe_cli_path must yield an absolute path");
+        assert!(!safe.to_string_lossy().starts_with('-'), "must not start with '-'");
     }
 
     #[test]
