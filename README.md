@@ -155,6 +155,8 @@ after stripping — then normalizes whitespace.
 
 ## Roadmap
 
+<img src="assets/kirby-1up.png" alt="1UP" width="80" align="right">
+
 `kirby` is a **consume-anything** ingestion & dataset platform built as a layered stack
 (discover → acquire → extract → understand → curate → retrieve → tune). **Shipped:** acquisition
 (`fetch`/`serve` + handlers incl. git/HuggingFace/Dropbox/Drive/MediaFire/gofile/mega), the
