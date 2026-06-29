@@ -40,9 +40,9 @@ enum Command {
     Build,
     /// Pack the build output into a Kaggle dataset bundle (reads [pack] in kirby.toml).
     Pack,
-    /// Score a trained adapter's voice fidelity (reads [eval] in kirby.toml).
+    /// Dataset-quality report (reads [eval] in kirby.toml; being repurposed from voice-fidelity).
     Eval,
-    /// Ingest local sources (twitter, textfiles) into data/raw/me/.
+    /// Ingest local sources (twitter, textfiles) into data/raw/local/.
     Ingest {
         /// Which source to ingest.
         #[arg(value_enum)]
@@ -188,18 +188,18 @@ async fn main() {
                 IngestSource::Twitter => {
                     let n = ingest::ingest_twitter(
                         Path::new("twitter/data"),
-                        Path::new("data/raw/me/twitter"),
+                        Path::new("data/raw/local/twitter"),
                     )
                     .expect("ingest twitter");
-                    println!("Wrote {n} tweet files to data/raw/me/twitter");
+                    println!("Wrote {n} tweet files to data/raw/local/twitter");
                 }
                 IngestSource::Textfiles => {
                     let n = ingest::ingest_textfiles(
                         Path::new("textfiles"),
-                        Path::new("data/raw/me/textfiles"),
+                        Path::new("data/raw/local/textfiles"),
                     )
                     .expect("ingest textfiles");
-                    println!("Wrote {n} textfiles to data/raw/me/textfiles");
+                    println!("Wrote {n} textfiles to data/raw/local/textfiles");
                 }
             }
         }

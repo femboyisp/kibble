@@ -2,9 +2,9 @@ pub const MAX_CODE_CHUNK_CHARS: usize = 5500;
 pub const MIN_CODE_CHARS: usize = 40;
 
 pub const CODE_USER_PROMPT_TEMPLATES: &[&str] = &[
-    "Walk through this code the way I'd explain it: {topic}",
-    "Explain what this code does in my voice (technical, no fluff): {topic}",
-    "Write up this file like I'd document it: {topic}",
+    "Walk through what this code does: {topic}",
+    "Explain what this code does (technical, precise): {topic}",
+    "Document this file clearly: {topic}",
 ];
 
 pub fn lang_for_path(path: &str) -> &'static str {
