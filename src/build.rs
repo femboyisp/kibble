@@ -98,6 +98,7 @@ pub struct BuildStats {
     pub sources: Vec<(String, usize, usize, usize)>,
     pub dropped_duplicates: usize,
     pub dropped_filtered: usize,
+    pub dropped_near_duplicates: usize,
 }
 
 fn write_split(path: &Path, clean_rows: &[Row], raw_rows: &[Row]) -> std::io::Result<usize> {
@@ -164,6 +165,7 @@ pub struct CuratedSplits {
     pub sources: Vec<(String, usize, usize, usize)>,
     pub dropped_duplicates: usize,
     pub dropped_filtered: usize,
+    pub dropped_near_duplicates: usize,
 }
 
 fn norm_answer(s: &str) -> String {
@@ -211,19 +213,33 @@ pub fn answer_key(row: &Row, raw: bool) -> String {
 }
 
 pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -> CuratedSplits {
+    // Pass A: filter + exact dedup → survivors (with their answer keys).
     let mut seen: HashSet<String> = HashSet::new();
-    let mut dropped = 0usize;
     let mut dropped_filtered = 0usize;
-    let (mut train, mut valid, mut test) = (SplitRows::default(), SplitRows::default(), SplitRows::default());
-    let mut counts: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    let mut dropped_duplicates = 0usize;
+    let mut survivors: Vec<(RowWithMeta, String)> = Vec::new();
     for rm in rows {
         if cfg.drop_malformed && !is_valid_sft(&rm.row) { dropped_filtered += 1; continue; }
         if cfg.drop_degenerate && is_degenerate(&rm.row, cfg.min_answer_chars, rm.raw) { dropped_filtered += 1; continue; }
         let key = answer_key(&rm.row, rm.raw);
-        if cfg.dedup && !key.is_empty() && !seen.insert(key.clone()) {
-            dropped += 1;
-            continue;
-        }
+        if cfg.dedup && !key.is_empty() && !seen.insert(key.clone()) { dropped_duplicates += 1; continue; }
+        survivors.push((rm, key));
+    }
+
+    // Optional near-dedup over the survivors' answer keys.
+    let mut dropped_near_duplicates = 0usize;
+    if cfg.near_dedup {
+        let keys: Vec<String> = survivors.iter().map(|(_, k)| k.clone()).collect();
+        let drop = crate::minhash::near_dup_drop_indices(&keys, cfg.near_dedup_threshold, cfg.shingle_size);
+        dropped_near_duplicates = drop.len();
+        let mut idx = 0usize;
+        survivors.retain(|_| { let keep = !drop.contains(&idx); idx += 1; keep });
+    }
+
+    // Pass B: split the survivors.
+    let (mut train, mut valid, mut test) = (SplitRows::default(), SplitRows::default(), SplitRows::default());
+    let mut counts: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    for (rm, key) in survivors {
         let bucket_input = if cfg.leakage_safe_split && !key.is_empty() { key.as_str() } else { rm.doc_id.as_str() };
         let b = split_bucket(bucket_input);
         let entry = counts.entry(rm.source.clone()).or_insert((0, 0, 0));
@@ -233,7 +249,7 @@ pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -
         if rm.raw { slot.raw.push(rm.row) } else { slot.clean.push(rm.row) }
     }
     let sources = counts.into_iter().map(|(n, (t, v, te))| (n, t, v, te)).collect();
-    CuratedSplits { train, valid, test, sources, dropped_duplicates: dropped, dropped_filtered }
+    CuratedSplits { train, valid, test, sources, dropped_duplicates, dropped_filtered, dropped_near_duplicates }
 }
 
 pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
@@ -425,13 +441,15 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         "documents_by_source": by_source,
         "dropped_duplicates": curated.dropped_duplicates,
         "dropped_filtered": curated.dropped_filtered,
+        "dropped_near_duplicates": curated.dropped_near_duplicates,
         "sources": sources_json,
     });
     std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
 
     Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents,
                     sources: curated.sources, dropped_duplicates: curated.dropped_duplicates,
-                    dropped_filtered: curated.dropped_filtered })
+                    dropped_filtered: curated.dropped_filtered,
+                    dropped_near_duplicates: curated.dropped_near_duplicates })
 }
 
 fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()> {
@@ -881,6 +899,30 @@ name = \"repo\"
         assert!(combined.contains("A real blog paragraph"));
     }
 
+    #[test]
+    fn curate_near_dedup_collapses_paraphrases() {
+        let base = crate::config::CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 5, near_dedup: true, near_dedup_threshold: 0.6, shingle_size: 5 };
+        let rows = vec![
+            rwm("the quick brown fox jumps over the lazy dog in the meadow at dawn each morning", "d1", "s", false),
+            rwm("the quick brown fox jumps over the lazy dog in the meadow at dusk each morning", "d2", "s", false),
+            rwm("a completely different sentence about astronomy and the expanding universe entirely now", "d3", "s", false),
+        ];
+        let c = curate_split(rows, &base);
+        let kept = c.train.clean.len()+c.valid.clean.len()+c.test.clean.len();
+        assert_eq!(kept, 2, "the two paraphrases collapse to one");
+        assert_eq!(c.dropped_near_duplicates, 1);
+
+        // near_dedup off → all three kept (no near drops)
+        let off = crate::config::CurateConfig { near_dedup: false, ..base };
+        let rows2 = vec![
+            rwm("the quick brown fox jumps over the lazy dog in the meadow at dawn each morning", "d1", "s", false),
+            rwm("the quick brown fox jumps over the lazy dog in the meadow at dusk each morning", "d2", "s", false),
+        ];
+        let c2 = curate_split(rows2, &off);
+        assert_eq!(c2.dropped_near_duplicates, 0);
+        assert_eq!(c2.train.clean.len()+c2.valid.clean.len()+c2.test.clean.len(), 2);
+    }
+
     fn mkrow2(user: &str, assistant: &str) -> Row {
         Row { messages: vec![
             Msg { role: "user".into(), content: user.into() },
@@ -918,7 +960,7 @@ name = \"repo\"
 
     #[test]
     fn curate_filters_before_dedup() {
-        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20 };
+        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20, ..Default::default() };
         let rows = vec![
             rwm("a perfectly good and sufficiently long answer", "d1", "s", false),
             rwm("", "d2", "s", false),                                  // degenerate empty
@@ -955,6 +997,26 @@ name = \"repo\"
         assert!(stats.dropped_filtered >= 2, "empty + short rows must be filtered (got {})", stats.dropped_filtered);
         let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
         assert!(s.get("dropped_filtered").is_some());
+    }
+
+    #[tokio::test]
+    async fn run_build_near_dedup_drops_paraphrases() {
+        let root = std::env::temp_dir().join(format!("kirby_nd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        let ds = root.join("data/ext.jsonl");
+        // two near-paraphrase answers + one distinct
+        let lines = [
+            r#"{"messages":[{"role":"user","content":"q1"},{"role":"assistant","content":"the quick brown fox jumps over the lazy dog in the meadow at dawn each and every morning"}]}"#,
+            r#"{"messages":[{"role":"user","content":"q2"},{"role":"assistant","content":"the quick brown fox jumps over the lazy dog in the meadow at dusk each and every morning"}]}"#,
+            r#"{"messages":[{"role":"user","content":"q3"},{"role":"assistant","content":"an entirely separate passage discussing astronomy galaxies and the expanding cosmos in detail"}]}"#,
+        ].join("\n");
+        std::fs::write(&ds, lines).unwrap();
+        std::fs::write(root.join("kirby.toml"), format!("[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n[curate]\nnear_dedup=true\nnear_dedup_threshold=0.6\n[[source]]\npath=\"{}\"\nname=\"ext\"\n", ds.display())).unwrap();
+        let stats = run_build(&root).await.unwrap();
+        assert!(stats.dropped_near_duplicates >= 1, "paraphrase should be near-deduped (got {})", stats.dropped_near_duplicates);
+        let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
+        assert!(s.get("dropped_near_duplicates").is_some());
     }
 
     #[tokio::test]

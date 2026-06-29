@@ -118,15 +118,15 @@ pub fn near_dup_drop_indices(keys: &[String], threshold: f64, shingle_size: usiz
 
     // keep the lowest index per component; drop the rest
     let mut root_min: HashMap<usize, usize> = HashMap::new();
-    for i in 0..n {
-        if sigs[i].is_none() { continue; }
+    for (i, sig) in sigs.iter().enumerate().take(n) {
+        if sig.is_none() { continue; }
         let r = uf.find(i);
         let e = root_min.entry(r).or_insert(i);
         if i < *e { *e = i; }
     }
     let mut drop = HashSet::new();
-    for i in 0..n {
-        if sigs[i].is_none() { continue; }
+    for (i, sig) in sigs.iter().enumerate().take(n) {
+        if sig.is_none() { continue; }
         let r = uf.find(i);
         if root_min[&r] != i {
             drop.insert(i);
