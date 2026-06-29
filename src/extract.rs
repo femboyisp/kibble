@@ -189,6 +189,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ocr_endpoint_fail_falls_back_to_cli() {
+        // base_url points at a dead port (endpoint errors) AND a cli stub is set →
+        // the fallback chain must reach the cli, not return the endpoint error.
+        let dir = std::env::temp_dir().join(format!("kirby_ocrfb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("z.png"); std::fs::write(&img, b"bytes").unwrap();
+        let stub = dir.join("stub_ocr2.sh");
+        std::fs::write(&stub, "#!/bin/sh\necho 'FALLBACK OCR'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
+        let ocr = crate::config::OcrConfig {
+            base_url: "http://127.0.0.1:1/v1".into(), // nothing listening → connection refused
+            model: "m".into(),
+            cli: stub.to_string_lossy().into_owned(),
+        };
+        let client = crate::net::build_client(None).unwrap();
+        let text = ocr_image(&client, &ocr, &img).await.unwrap();
+        assert!(text.contains("FALLBACK OCR"), "expected cli fallback, got: {text}");
+    }
+
+    #[tokio::test]
     async fn transcribe_via_endpoint() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
