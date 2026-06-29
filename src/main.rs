@@ -69,6 +69,40 @@ enum Command {
         #[arg(long)]
         skip_unsupported: bool,
     },
+    /// Manage agent capabilities (skills) ingested from sources.
+    Caps {
+        #[command(subcommand)]
+        action: CapsAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum CapsAction {
+    /// Detect skills in a source (path or URL) and install them into the registry.
+    Install {
+        src: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        project: bool,
+    },
+    /// Dry-run: list skills a source WOULD install, writing nothing.
+    Scan {
+        src: String,
+        #[arg(long)]
+        project: bool,
+    },
+    /// List installed skills.
+    List {
+        #[arg(long)]
+        project: bool,
+    },
+    /// Remove an installed skill by name.
+    Remove {
+        name: String,
+        #[arg(long)]
+        project: bool,
+    },
 }
 
 #[derive(clap::ValueEnum, Clone)]
@@ -120,6 +154,33 @@ async fn main() {
                 .await
                 .expect("extract");
             println!("Extracted {n} artifact(s) -> data/extracted (or --out)");
+        }
+        Command::Caps { action } => {
+            let repo_root = std::path::Path::new(".");
+            let cfg = config::load_config(&repo_root.join("kirby.toml"));
+            match action {
+                CapsAction::Install { src, force, project } => {
+                    let names = caps::install_source(repo_root, &cfg, &src, force, project, false)
+                        .await.expect("caps install");
+                    println!("Installed {} skill(s): {}", names.len(), names.join(", "));
+                }
+                CapsAction::Scan { src, project } => {
+                    let names = caps::install_source(repo_root, &cfg, &src, false, project, true)
+                        .await.expect("caps scan");
+                    println!("Would install {} skill(s): {}", names.len(), names.join(", "));
+                }
+                CapsAction::List { project } => {
+                    let root = caps::caps_root(&cfg.caps, if project { Some(repo_root) } else { None });
+                    for s in caps::list(&root) {
+                        println!("{:<24} {}", s.name, s.description);
+                    }
+                }
+                CapsAction::Remove { name, project } => {
+                    let root = caps::caps_root(&cfg.caps, if project { Some(repo_root) } else { None });
+                    let removed = caps::remove(&root, &name).expect("caps remove");
+                    println!("{}", if removed { format!("Removed {name}") } else { format!("{name} not found") });
+                }
+            }
         }
         Command::Ingest { source } => {
             use std::path::Path;

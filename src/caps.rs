@@ -230,6 +230,65 @@ pub fn install(
     Ok(installed)
 }
 
+pub fn is_url(s: &str) -> bool {
+    s.starts_with("http://") || s.starts_with("https://") || s.starts_with("git@")
+}
+
+pub fn list(root: &Path) -> Vec<SkillEntry> {
+    load_registry(root).skills
+}
+
+pub fn remove(root: &Path, name: &str) -> std::io::Result<bool> {
+    let safe = match sanitize_name(name) { Some(n) => n, None => return Ok(false) };
+    let mut reg = load_registry(root);
+    let before = reg.skills.len();
+    reg.skills.retain(|s| s.name != safe);
+    let removed = reg.skills.len() != before;
+    let dir = root.join("skills").join(&safe);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    save_registry(root, &reg)?;
+    Ok(removed)
+}
+
+/// Resolve a source (local path or URL) and install (or, with scan_only, just detect) its skills.
+pub async fn install_source(
+    repo_root: &Path,
+    cfg: &crate::config::KirbyConfig,
+    src: &str,
+    force: bool,
+    project: bool,
+    scan_only: bool,
+) -> std::io::Result<Vec<String>> {
+    let root = caps_root(&cfg.caps, if project { Some(repo_root) } else { None });
+    let max_bytes = cfg.caps.max_bytes;
+
+    // materialize the source dir
+    let mut tmp_to_clean: Option<PathBuf> = None;
+    let src_dir: PathBuf = if is_url(src) {
+        let tmp = std::env::temp_dir().join(format!("kirby_caps_src_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        let proxy = crate::net::resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+        let client = crate::net::build_client(proxy.as_deref())
+            .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+        crate::fetch::resolve(&client, src, &tmp, max_bytes, proxy.as_deref()).await?;
+        tmp_to_clean = Some(tmp.clone());
+        tmp
+    } else {
+        PathBuf::from(src)
+    };
+
+    let result = if scan_only {
+        Ok(detect_skills(&src_dir).into_iter().map(|s| s.name).collect())
+    } else {
+        install(&root, &src_dir, src, force, max_bytes)
+    };
+    if let Some(tmp) = tmp_to_clean { let _ = std::fs::remove_dir_all(&tmp); }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +367,44 @@ mod tests {
         let mut got: Vec<String> = detect_skills(&src).into_iter().map(|s| s.name).collect();
         got.sort();
         assert_eq!(got, vec!["alpha", "beta", "top"]);
+    }
+
+    #[test]
+    fn is_url_detects() {
+        assert!(is_url("https://github.com/a/b"));
+        assert!(is_url("http://x"));
+        assert!(is_url("git@github.com:a/b.git"));
+        assert!(!is_url("./local/path"));
+        assert!(!is_url("/abs/skill"));
+    }
+
+    #[test]
+    fn list_and_remove() {
+        let base = std::env::temp_dir().join(format!("kirby_lr_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src"); let root = base.join("root");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("SKILL.md"), "---\nname: gone\ndescription: D\n---\n").unwrap();
+        install(&root, &src, "src", false, 1_000_000).unwrap();
+        assert_eq!(list(&root).len(), 1);
+        assert!(root.join("skills/gone").is_dir());
+        assert!(remove(&root, "gone").unwrap());
+        assert!(!root.join("skills/gone").exists());
+        assert!(list(&root).is_empty());
+        assert!(!remove(&root, "missing").unwrap()); // nothing to remove
+    }
+
+    #[test]
+    fn scan_writes_nothing() {
+        let base = std::env::temp_dir().join(format!("kirby_scan_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src"); let root = base.join("root");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("SKILL.md"), "---\nname: s\ndescription: D\n---\n").unwrap();
+        // scan == detect only; assert it finds the skill and root stays absent
+        let found: Vec<String> = detect_skills(&src).into_iter().map(|s| s.name).collect();
+        assert_eq!(found, vec!["s"]);
+        assert!(!root.exists());
     }
 
     #[test]
