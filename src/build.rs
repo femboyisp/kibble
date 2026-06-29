@@ -187,12 +187,16 @@ pub fn is_valid_sft(row: &Row) -> bool {
     has_user && has_asst
 }
 
-pub fn is_degenerate(row: &Row, min_chars: usize) -> bool {
-    let a = last_content(row, "assistant");
-    if a.trim().is_empty() || a.chars().count() < min_chars {
+pub fn is_degenerate(row: &Row, min_chars: usize, raw: bool) -> bool {
+    let raw_a = last_content(row, "assistant");
+    let a = if raw { raw_a.to_string() } else { clean_text(raw_a) };
+    let at = a.trim();
+    if at.is_empty() || at.chars().count() < min_chars {
         return true;
     }
-    norm_answer(a) == norm_answer(last_content(row, "user"))
+    let raw_u = last_content(row, "user");
+    let u = if raw { raw_u.to_string() } else { clean_text(raw_u) };
+    norm_answer(&a) == norm_answer(&u)
 }
 
 /// The dedup/split key: last assistant content, cleaned for clean rows (to match what `write_split`
@@ -214,7 +218,7 @@ pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -
     let mut counts: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     for rm in rows {
         if cfg.drop_malformed && !is_valid_sft(&rm.row) { dropped_filtered += 1; continue; }
-        if cfg.drop_degenerate && is_degenerate(&rm.row, cfg.min_answer_chars) { dropped_filtered += 1; continue; }
+        if cfg.drop_degenerate && is_degenerate(&rm.row, cfg.min_answer_chars, rm.raw) { dropped_filtered += 1; continue; }
         let key = answer_key(&rm.row, rm.raw);
         if cfg.dedup && !key.is_empty() && !seen.insert(key.clone()) {
             dropped += 1;
@@ -901,10 +905,15 @@ name = \"repo\"
 
     #[test]
     fn is_degenerate_rules() {
-        assert!(!is_degenerate(&mkrow2("question here", "a sufficiently long real answer"), 20));
-        assert!(is_degenerate(&mkrow2("q", ""), 20));                       // empty
-        assert!(is_degenerate(&mkrow2("q", "too short"), 20));              // < 20 chars
-        assert!(is_degenerate(&mkrow2("Echo This", "echo   this"), 20));    // echo (normalized)
+        assert!(!is_degenerate(&mkrow2("question here", "a sufficiently long real answer"), 20, false));
+        assert!(is_degenerate(&mkrow2("q", ""), 20, false));                       // empty
+        assert!(is_degenerate(&mkrow2("q", "too short"), 20, false));              // < 20 chars
+        assert!(is_degenerate(&mkrow2("Echo This", "echo   this"), 20, false));    // echo (normalized)
+
+        // ≥20 raw chars but all-URL → cleaned to empty for non-raw → degenerate; raw keeps it
+        let urly = mkrow2("question", "https://example.com/a/very/long/path/that/exceeds/twenty");
+        assert!(is_degenerate(&urly, 20, false));   // cleaned → empty → degenerate
+        assert!(!is_degenerate(&urly, 20, true));    // raw → survives
     }
 
     #[test]
@@ -930,18 +939,22 @@ name = \"repo\"
     }
 
     #[tokio::test]
-    async fn run_build_reports_dropped_filtered() {
-        let root = std::env::temp_dir().join(format!("kirby_filt_{}", std::process::id()));
+    async fn run_build_drops_degenerate_rows() {
+        let root = std::env::temp_dir().join(format!("kirby_fdrop_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("data/raw/local/docs")).unwrap();
-        std::fs::write(root.join("data/raw/local/docs/good.txt"),
-            "This is a clearly long enough document with real sentences and substance to survive chunking and the length filter comfortably.").unwrap();
-        std::fs::write(root.join("kirby.toml"), "[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n").unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        let ds = root.join("data/ext.jsonl");
+        let lines = [
+            r#"{"messages":[{"role":"user","content":"q1"},{"role":"assistant","content":"a clearly long and perfectly valid answer with real substance here"}]}"#,
+            r#"{"messages":[{"role":"user","content":"q2"},{"role":"assistant","content":"   "}]}"#,
+            r#"{"messages":[{"role":"user","content":"q3"},{"role":"assistant","content":"short"}]}"#,
+        ].join("\n");
+        std::fs::write(&ds, lines).unwrap();
+        std::fs::write(root.join("kirby.toml"), format!("[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n[[source]]\npath=\"{}\"\nname=\"ext\"\n", ds.display())).unwrap();
         let stats = run_build(&root).await.unwrap();
+        assert!(stats.dropped_filtered >= 2, "empty + short rows must be filtered (got {})", stats.dropped_filtered);
         let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
         assert!(s.get("dropped_filtered").is_some());
-        // a 0-row corpus is impossible here (good doc survives); just assert the field plumbs through
-        let _ = stats.dropped_filtered;
     }
 
     #[tokio::test]
