@@ -212,6 +212,20 @@ impl Default for ExtractConfig {
     }
 }
 
+fn default_caps_root() -> String { "~/.kirby/caps".to_string() }
+fn default_caps_max_bytes() -> u64 { 524_288_000 }
+
+#[derive(Debug, Deserialize)]
+pub struct CapsConfig {
+    #[serde(default = "default_caps_root")]
+    pub root: String,
+    #[serde(default = "default_caps_max_bytes")]
+    pub max_bytes: u64,
+}
+impl Default for CapsConfig {
+    fn default() -> Self { CapsConfig { root: default_caps_root(), max_bytes: default_caps_max_bytes() } }
+}
+
 fn default_ingest_root() -> String { "data/ingest".to_string() }
 fn default_max_bytes() -> u64 { 1_073_741_824 }
 
@@ -280,6 +294,8 @@ pub struct KirbyConfig {
     pub serve: ServeConfig,
     #[serde(default)]
     pub extract: ExtractConfig,
+    #[serde(default)]
+    pub caps: CapsConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -544,6 +560,15 @@ mod tests {
         let cfg: KirbyConfig = toml::from_str("[extract.video]\ncli = \"avconv\"\n\n[extract.office]\ncli = \"soffice\"\n").unwrap();
         assert_eq!(cfg.extract.video.cli, "avconv");
         assert_eq!(cfg.extract.office.cli, "soffice");
+    }
+
+    #[test]
+    fn caps_defaults_and_override() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.caps.root, "~/.kirby/caps");
+        assert_eq!(def.caps.max_bytes, 524_288_000);
+        let cfg: KirbyConfig = toml::from_str("[caps]\nroot = \"/tmp/caps\"\n").unwrap();
+        assert_eq!(cfg.caps.root, "/tmp/caps");
     }
 
     #[test]
