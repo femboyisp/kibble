@@ -11,18 +11,18 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const SYSTEM_PROMPT: &str = "Write in my voice: direct, technical, slightly irreverent, like my blog posts and short posts — clear structure, no corporate filler.";
+pub const SYSTEM_PROMPT: &str = "You are a knowledgeable assistant. Answer accurately and concisely, with clear structure and no filler.";
 
 pub const USER_PROMPT_TEMPLATES: &[&str] = &[
-    "Write this in my voice for a blog post: {topic}",
-    "Turn this idea into something I'd actually publish: {topic}",
-    "Explain the following the way I would write it: {topic}",
-    "Draft a short post about: {topic}",
+    "Explain the following clearly: {topic}",
+    "Write a well-structured overview of: {topic}",
+    "Summarize the key points about: {topic}",
+    "Give a detailed explanation of: {topic}",
 ];
 
 pub const REFERENCE_USER_TEMPLATES: &[&str] = &[
-    "Match this BBS/hacker-text cadence (vocabulary and tone only, not facts): {topic}",
-    "Write a paragraph in old-school textfile voice about: {topic}",
+    "Explain the following passage in context: {topic}",
+    "Summarize this text accurately: {topic}",
 ];
 
 pub const MAX_CHUNK_CHARS: usize = 3500;
@@ -160,7 +160,11 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let cfg = load_config(&repo_root.join("kirby.toml"));
     let data_root = repo_root.join(&cfg.paths.data_root);
     let dataset_dir = repo_root.join(&cfg.paths.dataset_dir);
-    let raw_root = data_root.join("raw/me");
+    // Local ingest pile. Prefer the neutral "raw/local"; fall back to the legacy "raw/me".
+    let raw_root = {
+        let local = data_root.join("raw/local");
+        if local.is_dir() { local } else { data_root.join("raw/me") }
+    };
     let taxonomy = load_taxonomy(&data_root.join("catalog/taxonomy.yaml"));
     let overrides = load_overrides(&data_root.join("catalog/overrides.json"));
 
@@ -461,9 +465,9 @@ mod tests {
         let long = "word ".repeat(40); // > 120 chars
         let rows = doc_to_rows(&doc("textfile", &long));
         assert_eq!(rows.len(), 1);
-        // user content must come from a REFERENCE template (contains "textfile voice" or "BBS")
+        // user content must come from a REFERENCE template
         let u = &rows[0].messages[1].content;
-        assert!(u.contains("BBS") || u.contains("textfile voice"));
+        assert!(u.contains("passage") || u.contains("Summarize this text"));
     }
 
     #[test]

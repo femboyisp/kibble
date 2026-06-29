@@ -1,9 +1,17 @@
 # Changelog
 
-All notable changes to `kirby`. The project grew from a personal voice/style LoRA dataset tool
-into a **consume-anything ingestion & dataset platform** (discover → acquire → extract →
-understand → curate → retrieve → tune). Entries are grouped by milestone; the project is
-pre-1.0 and unversioned.
+All notable changes to `kirby`, a **mass-knowledge & data platform** — consume anything, extract
+and structure it, and turn it into clean datasets and knowledge bases at scale (discover →
+acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
+the project is pre-1.0 and unversioned.
+
+## Repositioning — mass knowledge & data
+
+- Dropped the original personal "voice/style" framing. KIRBY is a general knowledge & data
+  acquisition and curation platform; voice tuning was only the first use-case. Docs reframed.
+- `eval` is being **repurposed** from a voice-fidelity scorer to a **dataset-quality** auditor
+  (coverage, source/role/topic balance, dedup/near-dup, degeneracy). The legacy voice scorer
+  still runs until the repurpose lands.
 
 ## Capability registry — Layer 7.1 (agentic harness, skills-first)
 

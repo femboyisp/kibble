@@ -4,10 +4,10 @@
 
 # kirby
 
-**A fast Rust ingestion & dataset toolkit — consume anything, gain its powers.**
+**A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-148%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-160%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -17,14 +17,15 @@
 > Named after [Kirby](https://en.wikipedia.org/wiki/Kirby_(character)): inhale whatever you point
 > it at, **copy its ability** (extract its content), and **cook** it into a dataset. 🌟
 
-`kirby` acquires content from almost anywhere (local files, git repos, websites, HuggingFace
-datasets, file hosts, archives), cleans and catalogs it, builds chat-format training JSONL,
-packs it for training, and scores the resulting model's voice fidelity. It can also run as an
-HTTP service so bots/automation can submit links for ingestion.
+`kirby` acquires knowledge and data at scale from almost anywhere (local files, git repos,
+websites, HuggingFace datasets, file hosts, archives), extracts and cleans it, classifies and
+catalogs it, and builds chat-format JSONL datasets — the raw material for training and retrieval.
+It can also run as an HTTP service so bots/automation can submit links for ingestion, and ingest
+agent **capabilities** (skills) the same way it ingests data.
 
 The heavy lifting (model training, OCR, embeddings) lives in external backends; `kirby` is the
-fast, dependency-light orchestrator that routes to them and produces clean, deterministic
-datasets. Personal voice/style tuning is one first-class use-case — not the whole tool.
+fast, dependency-light orchestrator that routes to them and turns messy sources into clean,
+deterministic, structured datasets and knowledge bases — at volume.
 
 ## Install
 
@@ -36,12 +37,12 @@ cargo build --release   # binary at target/release/kirby
 
 ```
 kirby clean                 # apply the text-cleaning rules to stdin → stdout
-kirby ingest <source>       # pull a local source (twitter archive, textfiles) into data/raw/me/
+kirby ingest <source>       # pull a local source (twitter archive, textfiles) into data/raw/local/
 kirby fetch <url> [--name]  # download/resolve a URL into data/ingest/<slug>/ (see Handlers)
 kirby extract <path|dir>    # turn artifacts → text (OCR / transcription / PDF / video / office) into data/extracted/
 kirby build                 # raw docs + configured sources → train/valid/test JSONL + catalog + stats
 kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
-kirby eval                  # score a trained adapter's voice fidelity (heuristic + LLM judge)
+kirby eval                  # dataset-quality report (being repurposed from voice-fidelity — see Eval)
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 ```
@@ -59,7 +60,7 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | `clean` | 🌬️ **Star Spit** | spits out the junk (mentions, URLs, hashtags, zero-width) |
 | `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset |
 | `pack` | 🎁 **Mix** | bundles the meal for Kaggle/Unsloth training |
-| `eval` | 🌟 **Star Rod** | scores how well the trained model sounds like you |
+| `eval` | 🌟 **Star Rod** | grades the dataset's quality (coverage, balance, dedup) — *being repurposed* |
 | `caps` | ✨ **Copy Ability** | inhale a repo's **skills** and keep them in your registry |
 
 ## Capabilities (`kirby caps`)
@@ -92,7 +93,7 @@ types are auto-detected from the path (with an explicit `type` override):
 path = "https://github.com/you/repo"   # codebase (cloned, scanned)
 [[source]]
 path = "data/external/chat.jsonl"      # dataset (folded into the splits)
-system_prompt = "Answer in my voice."  #   optional per-source prompt injection
+system_prompt = "Answer concisely and accurately."  # optional per-source prompt injection
 [[source]]
 path = "https://blog.example.com/post" # web (fetched → main text extracted)
 [[source]]
@@ -146,9 +147,14 @@ KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a to
 
 <img src="assets/kirby-eval.gif" alt="Kirby with a spell book" width="120" align="right">
 
-`kirby eval` scores a trained adapter's "does it sound like me?" with a blended signal: a
-deterministic heuristic voice profile + a configurable LLM judge (Anthropic or OpenAI-compatible)
-anchored on real held-out posts. Writes `report.json` + `report.md`. Keys come from env only.
+`kirby eval` grades a built dataset's **quality** — coverage and length distribution, source/role/
+topic balance, duplicate/near-duplicate rate, and degenerate-row detection — writing
+`report.json` + `report.md`.
+
+> **Being repurposed.** `eval` started as a voice-fidelity scorer (the project's original
+> personal use-case). With KIRBY's focus now on **mass knowledge & data**, the voice metric is
+> retired and `eval` is becoming a dataset-quality auditor. The current binary still runs the
+> legacy voice scorer until the repurpose lands.
 
 ## Extract
 
