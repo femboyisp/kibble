@@ -97,6 +97,7 @@ pub struct BuildStats {
     pub total_documents: usize,
     pub sources: Vec<(String, usize, usize, usize)>,
     pub dropped_duplicates: usize,
+    pub dropped_filtered: usize,
 }
 
 fn write_split(path: &Path, clean_rows: &[Row], raw_rows: &[Row]) -> std::io::Result<usize> {
@@ -162,10 +163,40 @@ pub struct CuratedSplits {
     pub test: SplitRows,
     pub sources: Vec<(String, usize, usize, usize)>,
     pub dropped_duplicates: usize,
+    pub dropped_filtered: usize,
 }
 
 fn norm_answer(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn last_content<'a>(row: &'a Row, role: &str) -> &'a str {
+    row.messages.iter().rev().find(|m| m.role == role).map(|m| m.content.as_str()).unwrap_or("")
+}
+
+pub fn is_valid_sft(row: &Row) -> bool {
+    if row.messages.is_empty() { return false; }
+    let (mut has_user, mut has_asst) = (false, false);
+    for m in &row.messages {
+        if !matches!(m.role.as_str(), "system" | "user" | "assistant") || m.content.trim().is_empty() {
+            return false;
+        }
+        if m.role == "user" { has_user = true; }
+        if m.role == "assistant" { has_asst = true; }
+    }
+    has_user && has_asst
+}
+
+pub fn is_degenerate(row: &Row, min_chars: usize, raw: bool) -> bool {
+    let raw_a = last_content(row, "assistant");
+    let a = if raw { raw_a.to_string() } else { clean_text(raw_a) };
+    let at = a.trim();
+    if at.is_empty() || at.chars().count() < min_chars {
+        return true;
+    }
+    let raw_u = last_content(row, "user");
+    let u = if raw { raw_u.to_string() } else { clean_text(raw_u) };
+    norm_answer(&a) == norm_answer(&u)
 }
 
 /// The dedup/split key: last assistant content, cleaned for clean rows (to match what `write_split`
@@ -182,9 +213,12 @@ pub fn answer_key(row: &Row, raw: bool) -> String {
 pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -> CuratedSplits {
     let mut seen: HashSet<String> = HashSet::new();
     let mut dropped = 0usize;
+    let mut dropped_filtered = 0usize;
     let (mut train, mut valid, mut test) = (SplitRows::default(), SplitRows::default(), SplitRows::default());
     let mut counts: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     for rm in rows {
+        if cfg.drop_malformed && !is_valid_sft(&rm.row) { dropped_filtered += 1; continue; }
+        if cfg.drop_degenerate && is_degenerate(&rm.row, cfg.min_answer_chars, rm.raw) { dropped_filtered += 1; continue; }
         let key = answer_key(&rm.row, rm.raw);
         if cfg.dedup && !key.is_empty() && !seen.insert(key.clone()) {
             dropped += 1;
@@ -199,7 +233,7 @@ pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -
         if rm.raw { slot.raw.push(rm.row) } else { slot.clean.push(rm.row) }
     }
     let sources = counts.into_iter().map(|(n, (t, v, te))| (n, t, v, te)).collect();
-    CuratedSplits { train, valid, test, sources, dropped_duplicates: dropped }
+    CuratedSplits { train, valid, test, sources, dropped_duplicates: dropped, dropped_filtered }
 }
 
 pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
@@ -390,12 +424,14 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         "total_documents": total_documents,
         "documents_by_source": by_source,
         "dropped_duplicates": curated.dropped_duplicates,
+        "dropped_filtered": curated.dropped_filtered,
         "sources": sources_json,
     });
     std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
 
     Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents,
-                    sources: curated.sources, dropped_duplicates: curated.dropped_duplicates })
+                    sources: curated.sources, dropped_duplicates: curated.dropped_duplicates,
+                    dropped_filtered: curated.dropped_filtered })
 }
 
 fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()> {
@@ -449,7 +485,7 @@ mod tests {
 
     #[test]
     fn curate_dedups_keeps_first() {
-        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true };
+        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: false, drop_degenerate: false, ..Default::default() };
         let rows = vec![
             rwm("Same Answer", "d1", "s", false),
             rwm("same   answer", "d2", "s", false), // dup by normalized key
@@ -464,7 +500,7 @@ mod tests {
     #[test]
     fn curate_leakage_safe_colocates_same_answer() {
         // dedup off so both survive; same answer + different doc_id must land in the SAME split
-        let cfg = crate::config::CurateConfig { dedup: false, leakage_safe_split: true };
+        let cfg = crate::config::CurateConfig { dedup: false, leakage_safe_split: true, drop_malformed: false, drop_degenerate: false, ..Default::default() };
         let rows = vec![ rwm("identical answer text", "docA", "s", false),
                          rwm("identical answer text", "docB", "s", false) ];
         let c = curate_split(rows, &cfg);
@@ -476,7 +512,7 @@ mod tests {
 
     #[test]
     fn curate_raw_partition_and_sources() {
-        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true };
+        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: false, drop_degenerate: false, ..Default::default() };
         let rows = vec![ rwm("alpha beta gamma", "d1", "src1", false),
                          rwm("delta epsilon zeta", "d2", "src2", true) ];
         let c = curate_split(rows, &cfg);
@@ -543,7 +579,7 @@ mod tests {
         // external dataset + kirby.toml pointing at it
         fs::write(
             root.join("ext.jsonl"),
-            r#"{"id":"x","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"there"}]}"#,
+            r#"{"id":"x","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"there and back again over the hill"}]}"#,
         )
         .unwrap();
         fs::write(
@@ -843,6 +879,82 @@ name = \"repo\"
             .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
             .collect::<String>();
         assert!(combined.contains("A real blog paragraph"));
+    }
+
+    fn mkrow2(user: &str, assistant: &str) -> Row {
+        Row { messages: vec![
+            Msg { role: "user".into(), content: user.into() },
+            Msg { role: "assistant".into(), content: assistant.into() },
+        ]}
+    }
+
+    #[test]
+    fn is_valid_sft_rules() {
+        assert!(is_valid_sft(&mkrow2("q", "a clear answer")));
+        // no assistant
+        assert!(!is_valid_sft(&Row { messages: vec![Msg{role:"user".into(),content:"q".into()}] }));
+        // empty content
+        assert!(!is_valid_sft(&mkrow2("q", "   ")));
+        // bad role
+        assert!(!is_valid_sft(&Row { messages: vec![
+            Msg{role:"system".into(),content:"s".into()},
+            Msg{role:"bot".into(),content:"x".into()}]}));
+        // empty messages
+        assert!(!is_valid_sft(&Row { messages: vec![] }));
+    }
+
+    #[test]
+    fn is_degenerate_rules() {
+        assert!(!is_degenerate(&mkrow2("question here", "a sufficiently long real answer"), 20, false));
+        assert!(is_degenerate(&mkrow2("q", ""), 20, false));                       // empty
+        assert!(is_degenerate(&mkrow2("q", "too short"), 20, false));              // < 20 chars
+        assert!(is_degenerate(&mkrow2("Echo This", "echo   this"), 20, false));    // echo (normalized)
+
+        // ≥20 raw chars but all-URL → cleaned to empty for non-raw → degenerate; raw keeps it
+        let urly = mkrow2("question", "https://example.com/a/very/long/path/that/exceeds/twenty");
+        assert!(is_degenerate(&urly, 20, false));   // cleaned → empty → degenerate
+        assert!(!is_degenerate(&urly, 20, true));    // raw → survives
+    }
+
+    #[test]
+    fn curate_filters_before_dedup() {
+        let cfg = crate::config::CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20 };
+        let rows = vec![
+            rwm("a perfectly good and sufficiently long answer", "d1", "s", false),
+            rwm("", "d2", "s", false),                                  // degenerate empty
+            rwm("short", "d3", "s", false),                             // degenerate short
+            RowWithMeta { row: Row { messages: vec![Msg{role:"user".into(),content:"q".into()}] }, doc_id: "d4".into(), source: "s".into(), raw: false }, // malformed
+        ];
+        let c = curate_split(rows, &cfg);
+        let kept = c.train.clean.len()+c.valid.clean.len()+c.test.clean.len();
+        assert_eq!(kept, 1);
+        assert_eq!(c.dropped_filtered, 3);
+        assert_eq!(c.dropped_duplicates, 0);
+
+        // toggles off → nothing filtered (4 kept, minus any dedup; all distinct here)
+        let cfg2 = crate::config::CurateConfig { drop_malformed: false, drop_degenerate: false, ..cfg };
+        let rows2 = vec![ rwm("good long answer that is fine here", "d1", "s", false), rwm("", "d2", "s", false) ];
+        let c2 = curate_split(rows2, &cfg2);
+        assert_eq!(c2.dropped_filtered, 0);
+    }
+
+    #[tokio::test]
+    async fn run_build_drops_degenerate_rows() {
+        let root = std::env::temp_dir().join(format!("kirby_fdrop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        let ds = root.join("data/ext.jsonl");
+        let lines = [
+            r#"{"messages":[{"role":"user","content":"q1"},{"role":"assistant","content":"a clearly long and perfectly valid answer with real substance here"}]}"#,
+            r#"{"messages":[{"role":"user","content":"q2"},{"role":"assistant","content":"   "}]}"#,
+            r#"{"messages":[{"role":"user","content":"q3"},{"role":"assistant","content":"short"}]}"#,
+        ].join("\n");
+        std::fs::write(&ds, lines).unwrap();
+        std::fs::write(root.join("kirby.toml"), format!("[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n[[source]]\npath=\"{}\"\nname=\"ext\"\n", ds.display())).unwrap();
+        let stats = run_build(&root).await.unwrap();
+        assert!(stats.dropped_filtered >= 2, "empty + short rows must be filtered (got {})", stats.dropped_filtered);
+        let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
+        assert!(s.get("dropped_filtered").is_some());
     }
 
     #[tokio::test]
