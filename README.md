@@ -23,6 +23,7 @@ cargo build --release   # binary at target/release/kirby
 kirby clean                 # apply the text-cleaning rules to stdin → stdout
 kirby ingest <source>       # pull a local source (twitter archive, textfiles) into data/raw/me/
 kirby fetch <url> [--name]  # download/resolve a URL into data/ingest/<slug>/ (see Handlers)
+kirby extract <path|dir>    # turn artifacts → text (OCR / transcription / PDF / video / office) into data/extracted/
 kirby build                 # raw docs + configured sources → train/valid/test JSONL + catalog + stats
 kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
 kirby eval                  # score a trained adapter's voice fidelity (heuristic + LLM judge)
@@ -91,6 +92,23 @@ KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a to
 deterministic heuristic voice profile + a configurable LLM judge (Anthropic or OpenAI-compatible)
 anchored on real held-out posts. Writes `report.json` + `report.md`. Keys come from env only.
 
+## Extract
+
+`kirby extract <path|dir>` turns artifacts into clean text (the "gain its powers" layer),
+staged under `data/extracted/` for `build` to consume (`fetch → extract → build`):
+
+- **image → OCR** and **audio → transcription** via a configured OpenAI-compatible endpoint
+  (e.g. an Unlimited-OCR / Whisper server), with a local-CLI fallback (`tesseract`, `whisper`)
+- **PDF** — text-layer via `pdf-extract`; scanned/sparse PDFs render with `pdftoppm` → OCR
+- **video** — `ffmpeg` pulls the audio track → transcription
+- **office** (docx/odt/…) — `pandoc` → plain text
+- **html/text** — main-text extraction / passthrough
+
+Each backend tries the endpoint, then a CLI, then errors clearly. Keys come from env only;
+CLIs are invoked via arg-vectors with canonicalized paths (no shell, no flag injection); inputs
+are size-capped. Configure under `[extract]` / `[extract.ocr]` / `[extract.transcribe]` /
+`[extract.pdf]` / `[extract.video]` / `[extract.office]`.
+
 ## Cleaning rules
 
 `clean` strips, in order: zero-width/replacement chars; `@mentions` (emails preserved);
@@ -99,11 +117,13 @@ after stripping — then normalizes whitespace.
 
 ## Roadmap
 
-`kirby` is growing into a full **consume-anything** platform. Shipped: acquisition (fetch/serve +
-handlers), build/pack/eval. Next: a **pluggable extractor** (OCR / transcription / doc-parse →
-text), discovery + crawl, embeddings + smarter auto-classify, a tunable training mix, RAG (text +
-visual), and an auto-tune harness with observability. See the design specs for the layered
-roadmap.
+`kirby` is a **consume-anything** ingestion & dataset platform built as a layered stack
+(discover → acquire → extract → understand → curate → retrieve → tune). **Shipped:** acquisition
+(`fetch`/`serve` + handlers incl. git/HuggingFace/Dropbox/Drive/MediaFire/gofile/mega), the
+full extractor (`extract`: OCR / transcription / PDF / video / office), and `build`/`pack`/`eval`.
+**Next:** discovery + crawl, embeddings + smarter auto-classify, a tunable training mix, RAG
+(text + visual), and an auto-tune harness with observability. See `CHANGELOG.md` and the design
+specs for the layered roadmap.
 
 ## Development
 

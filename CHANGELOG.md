@@ -1,0 +1,72 @@
+# Changelog
+
+All notable changes to `kirby`. The project grew from a personal voice/style LoRA dataset tool
+into a **consume-anything ingestion & dataset platform** (discover → acquire → extract →
+understand → curate → retrieve → tune). Entries are grouped by milestone; the project is
+pre-1.0 and unversioned.
+
+## Extractor — Layer 3 ("gain its powers")
+
+Turn any acquired artifact into clean text, staged under `data/extracted/` for `build`
+(`fetch → extract → build`). Each backend tries a configured OpenAI-compatible endpoint, then a
+local CLI, then errors. Keys from env only; CLIs via arg-vectors with **canonicalized input
+paths** (no shell, no argv-flag injection); inputs size-capped.
+
+- **3.3 — video + office:** `ffmpeg` extracts a video's audio → transcription; `pandoc` converts
+  office docs → plain text. `extract` now covers all artifact kinds (no unsupported gap).
+- **3.2 — PDF:** text-layer extraction via `pdf-extract`; scanned/sparse PDFs render pages with
+  `pdftoppm` → OCR each → concatenate. Errors (instead of emitting empty) if every page fails.
+- **3.1 — framework + OCR + transcription:** `kirby extract` + artifact detection; image OCR
+  (vision endpoint, `tesseract` fallback); audio transcription (`/audio/transcriptions`,
+  `whisper` fallback); html/text passthrough.
+
+## Ingester — Layer 2 (acquire)
+
+- **mega.nz:** download + decrypt public file **and** folder links — hand-rolled MEGA protocol
+  (AES-128 ECB/CBC/CTR, key derivation, node-tree walk) with no heavy crate; offline known-answer
+  tested.
+- **3c — file hosts:** Dropbox (`dl=1`), Google Drive (`uc?export`), MediaFire (scrape), gofile
+  (guest-token API).
+- **3b — `kirby serve`:** axum HTTP API — `POST /ingest` → job id, `GET /jobs/{id}`, `GET /health`.
+  Bearer-token auth (fail-closed), an **SSRF guard** (blocks loopback/private/link-local incl.
+  IPv4-mapped IPv6 and userinfo tricks; `allow_hosts` bypass), in-memory job registry.
+- **3a — `kirby fetch`:** pluggable handler layer — git clone, HuggingFace dataset, open HTTP
+  directory crawl, direct HTTP file, archive extraction (zip / tar.gz, zip-slip & tar-symlink
+  safe). Streamed `max_bytes` cap; traversal-safe filenames; proxy-aware.
+
+## Eval & Kaggle wiring
+
+- **`kirby eval`:** blended voice-fidelity score — deterministic heuristic profile + a
+  configurable LLM judge (Anthropic or OpenAI-compatible) anchored on real held-out posts;
+  writes `report.json` + `report.md`. Generate-or-consume samples; keys from env only;
+  judge failures non-fatal.
+- **`kirby pack`:** package the build output into a Kaggle dataset bundle (`[pack]` config:
+  splits, includes, metadata) + zip; `kaggle/RUNBOOK.md` documents `build → pack → upload → train`.
+- **Polish:** configurable eval `reference_max`; auth header only sent when a key is set
+  (local endpoints need none); `refresh = true` updates a cached git clone via `git pull`.
+
+## Build pipeline & config
+
+- **`[paths]` config:** `data_root` / `dataset_dir` configurable (defaults preserve the layout).
+- **Phase 2.6:** `extract_main_text` refinements (`<pre>` preserved, nested-block de-dupe);
+  host-anchored github detection; `Files` (`.txt`/`.md` dir) and `Blog` (`.html`) source types;
+  dataset `preserve_code` (bypass the prose cleaner for code-bearing datasets).
+- **Phase 2.5 (a–c):** tokio runtime + proxy-aware `net` client + `kirby.toml` source spine;
+  external chat-dataset merge; local codebase scan; git-URL clone; web/URL fetch + main-text
+  extraction.
+- **Phase 2 — `kirby build`:** raw docs + configured sources → catalog (role/topic) → chunk →
+  deterministic 78/12/10 split (`SHA256(doc_id)`) → `{messages}` JSONL + `stats.json`; code
+  bypasses the prose cleaner, prose is cleaned at write.
+
+## Foundation
+
+- **Phase 1 — `kirby clean` + `kirby ingest`:** the text-cleaning rules (strip
+  mentions/URLs/hashtags/tickers/subreddits/invites/zero-width/empty-brackets, emails preserved)
+  and local ingest (Twitter GDPR archive, textfiles tree).
+
+---
+
+Cross-cutting throughout: Rust orchestrator routing to external backends; everything
+offline-tested (localhost mocks + stub binaries, no real network/tools in tests); responsible
+acquisition (SSRF/size guards). Design specs and implementation plans live in
+`docs/superpowers/` in the source project.
