@@ -5,6 +5,21 @@ into a **consume-anything ingestion & dataset platform** (discover → acquire �
 understand → curate → retrieve → tune). Entries are grouped by milestone; the project is
 pre-1.0 and unversioned.
 
+## Capability registry — Layer 7.1 (agentic harness, skills-first)
+
+The copy ability applied to the agent itself: consume a source → gain its skills.
+
+- **`kirby caps install|scan|list|remove`** — detect `SKILL.md` skills in a source (local path or
+  URL; URL reuses `fetch::resolve`), install them under `<root>/skills/<name>/`, and maintain
+  `<root>/registry.json`. `[caps].root` (default `~/.kirby/caps`), `--force`, `--project`.
+- Detection prunes nested skills (a skill dir is atomic); frontmatter `name`/`description` with
+  dir-name fallback; names sanitized.
+- Install is **copy + register only** (skill scripts never executed): dests confined under the
+  skills root, all symlinks skipped (no escape, no recursion), cumulative byte cap, sha256 per
+  skill, atomic registry write, collision skip-unless-`--force`.
+- Foundation for the rest of the harness layer (MCP exposure of the registry, capability
+  assembly, autonomous build/tune loop + emry).
+
 ## Extractor — Layer 3 ("gain its powers")
 
 Turn any acquired artifact into clean text, staged under `data/extracted/` for `build`

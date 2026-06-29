@@ -43,6 +43,7 @@ kirby build                 # raw docs + configured sources → train/valid/test
 kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
 kirby eval                  # score a trained adapter's voice fidelity (heuristic + LLM judge)
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
+kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 ```
 
 The full loop: **fetch/ingest → build → pack → train (Kaggle/Unsloth) → eval.**
@@ -59,6 +60,27 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset |
 | `pack` | 🎁 **Mix** | bundles the meal for Kaggle/Unsloth training |
 | `eval` | 🌟 **Star Rod** | scores how well the trained model sounds like you |
+| `caps` | ✨ **Copy Ability** | inhale a repo's **skills** and keep them in your registry |
+
+## Capabilities (`kirby caps`)
+
+The copy ability, applied to the agent itself: consume a source and **gain its skills**. Point
+`caps` at a local path or URL (URL sources reuse the `fetch` handlers — git/archive/http), and any
+`SKILL.md` skills are installed into a managed registry:
+
+```bash
+kirby caps install https://github.com/you/skills-repo   # detect + install skills (--force, --project)
+kirby caps scan <path|url>     # dry-run: list what would install
+kirby caps list                # installed skills
+kirby caps remove <name>       # uninstall
+```
+
+Skills land under `<root>/skills/<name>/` with an index at `<root>/registry.json` (`[caps].root`,
+default `~/.kirby/caps`; `--project` for a repo-local `.kirby/caps`). Install is **copy + register
+only** — skill scripts are never executed; names are sanitized, dests confined under the skills
+root, symlinks skipped, inputs size-capped. This is the foundation of the agentic-harness layer
+(exposing the registry over MCP, assembling agent configs, and an autonomous build/tune loop are
+next).
 
 ## Sources (`kirby.toml`)
 
