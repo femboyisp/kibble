@@ -132,12 +132,14 @@ pub struct TranscribeConfig {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[allow(dead_code)]
 pub struct ExtractWebConfig {
     #[serde(default)]
     pub base_url: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)]
 pub struct ExtractConfig {
     #[serde(default = "default_extract_out")]
     pub out: String,

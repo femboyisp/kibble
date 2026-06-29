@@ -14,6 +14,7 @@ pub enum ArtifactKind {
 
 pub struct ExtractedDoc {
     pub text: String,
+    #[allow(dead_code)]
     pub kind: ArtifactKind,
 }
 
@@ -145,6 +146,81 @@ pub async fn transcribe_audio(
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("no transcription backend configured for {}", path.display())))
 }
 
+pub async fn extract_one(
+    client: &reqwest::Client,
+    cfg: &crate::config::ExtractConfig,
+    path: &Path,
+) -> std::io::Result<ExtractedDoc> {
+    let kind = detect_artifact(path);
+    // size cap
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > cfg.max_bytes {
+            return Err(std::io::Error::other(format!("{} exceeds extract max_bytes {}", path.display(), cfg.max_bytes)));
+        }
+    }
+    let text = match kind {
+        ArtifactKind::Image => ocr_image(client, &cfg.ocr, path).await?,
+        ArtifactKind::Audio => transcribe_audio(client, &cfg.transcribe, path).await?,
+        ArtifactKind::Html => {
+            let html = std::fs::read_to_string(path).unwrap_or_default();
+            crate::web::extract_main_text(&html)
+        }
+        ArtifactKind::Text => std::fs::read_to_string(path).unwrap_or_default(),
+        ArtifactKind::Pdf | ArtifactKind::Video | ArtifactKind::Office => {
+            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+                format!("{:?} extraction is not available yet (phase 3.2/3.3): {}", kind, path.display())));
+        }
+    };
+    Ok(ExtractedDoc { text, kind })
+}
+
+fn collect_inputs(input: &Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+    if input.is_dir() {
+        for entry in std::fs::read_dir(input)? {
+            collect_inputs(&entry?.path(), out)?;
+        }
+    } else if input.is_file() {
+        out.push(input.to_path_buf());
+    }
+    Ok(())
+}
+
+pub async fn run_extract(
+    repo_root: &Path,
+    input: &Path,
+    out_override: Option<&str>,
+    skip_unsupported: bool,
+) -> std::io::Result<usize> {
+    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let proxy = crate::net::resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
+    let client = crate::net::build_client(proxy.as_deref())
+        .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+    let out_root = repo_root.join(out_override.unwrap_or(&cfg.extract.out));
+
+    let mut inputs = Vec::new();
+    collect_inputs(input, &mut inputs)?;
+    let mut count = 0;
+    for path in inputs {
+        match extract_one(&client, &cfg.extract, &path).await {
+            Ok(doc) => {
+                let rel = path.strip_prefix(input).unwrap_or(&path);
+                let dest = out_root.join(format!("{}.txt", rel.to_string_lossy()));
+                if let Some(p) = dest.parent() { std::fs::create_dir_all(p)?; }
+                std::fs::write(&dest, doc.text)?;
+                count += 1;
+            }
+            Err(e) => {
+                if skip_unsupported && e.kind() == std::io::ErrorKind::Unsupported {
+                    eprintln!("kirby: skipping {}: {e}", path.display());
+                } else {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +319,35 @@ mod tests {
         let client = crate::net::build_client(None).unwrap();
         let text = transcribe_audio(&client, &tr, &aud).await.unwrap();
         assert!(text.contains("STUB TRANSCRIPT"));
+    }
+
+    #[tokio::test]
+    async fn run_extract_stages_image_and_text() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        // OCR endpoint mock (one image)
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 8192]; let _ = s.read(&mut b);
+                let body = r#"{"choices":[{"message":{"content":"IMG TEXT"}}]}"#;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()); let _ = s.write_all(body.as_bytes());
+            }
+        });
+        let root = std::env::temp_dir().join(format!("kirby_runext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/pic.png"), b"img").unwrap();
+        std::fs::write(root.join("in/note.md"), "plain note text").unwrap();
+        std::fs::write(root.join("kirby.toml"),
+            format!("[extract.ocr]\nbase_url=\"http://127.0.0.1:{port}/v1\"\nmodel=\"m\"\n")).unwrap();
+
+        let n = run_extract(&root, &root.join("in"), None, false).await.unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(std::fs::read_to_string(root.join("data/extracted/pic.png.txt")).unwrap(), "IMG TEXT");
+        assert_eq!(std::fs::read_to_string(root.join("data/extracted/note.md.txt")).unwrap(), "plain note text");
     }
 
     #[test]
