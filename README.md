@@ -107,8 +107,6 @@ Every download is size-capped and writes traversal-safe filenames.
 
 ## Serve API
 
-<img src="assets/kirby-warpstar.gif" alt="Kirby on a Warp Star" width="120" align="right">
-
 The Warp Star — point automation at it and jobs come riding in:
 
 ```bash
