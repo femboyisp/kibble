@@ -36,6 +36,8 @@ pub struct NetworkConfig {
 
 fn default_true() -> bool { true }
 fn default_min_answer_chars() -> usize { 20 }
+fn default_near_threshold() -> f64 { 0.85 }
+fn default_shingle_size() -> usize { 5 }
 
 #[derive(Debug, Deserialize)]
 pub struct CurateConfig {
@@ -44,10 +46,13 @@ pub struct CurateConfig {
     #[serde(default = "default_true")] pub drop_malformed: bool,
     #[serde(default = "default_true")] pub drop_degenerate: bool,
     #[serde(default = "default_min_answer_chars")] pub min_answer_chars: usize,
+    #[serde(default)] pub near_dedup: bool,
+    #[serde(default = "default_near_threshold")] pub near_dedup_threshold: f64,
+    #[serde(default = "default_shingle_size")] pub shingle_size: usize,
 }
 impl Default for CurateConfig {
     fn default() -> Self {
-        CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20 }
+        CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20, near_dedup: false, near_dedup_threshold: 0.85, shingle_size: 5 }
     }
 }
 
@@ -610,6 +615,18 @@ mod tests {
         assert!(cfg.curate.drop_malformed);     // default kept
         assert!(!cfg.curate.drop_degenerate);
         assert_eq!(cfg.curate.min_answer_chars, 5);
+    }
+
+    #[test]
+    fn curate_near_dedup_defaults() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert!(!def.curate.near_dedup);
+        assert_eq!(def.curate.near_dedup_threshold, 0.85);
+        assert_eq!(def.curate.shingle_size, 5);
+        let cfg: KirbyConfig = toml::from_str("[curate]\nnear_dedup = true\nnear_dedup_threshold = 0.7\n").unwrap();
+        assert!(cfg.curate.near_dedup);
+        assert_eq!(cfg.curate.near_dedup_threshold, 0.7);
+        assert_eq!(cfg.curate.shingle_size, 5);
     }
 
     #[test]
