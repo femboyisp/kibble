@@ -128,8 +128,8 @@ async fn main() {
         Command::Build => {
             let stats = build::run_build(std::path::Path::new(".")).await.expect("build");
             println!(
-                "Build complete: {} docs -> train {} / valid {} / test {}",
-                stats.total_documents, stats.train, stats.valid, stats.test
+                "Build complete: {} docs -> train {} / valid {} / test {} (dropped {} duplicates)",
+                stats.total_documents, stats.train, stats.valid, stats.test, stats.dropped_duplicates
             );
             for (name, t, v, te) in &stats.sources {
                 println!("  source {name}: train {t} / valid {v} / test {te}");

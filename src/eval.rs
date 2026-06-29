@@ -122,11 +122,13 @@ pub fn distinct2(rows: &[Row]) -> f64 {
 pub fn max_source_share(stats_path: &Path) -> Option<f64> {
     let text = std::fs::read_to_string(stats_path).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
-    let sources = v.get("sources")?.as_array()?;
+    let sources = v.get("sources")?.as_object()?;
+    if sources.is_empty() { return None; }
     let mut totals = Vec::new();
-    for s in sources {
-        let arr = s.as_array()?;
-        let t: u64 = arr.iter().skip(1).filter_map(|x| x.as_u64()).sum(); // [name, train, valid, test]
+    for val in sources.values() {
+        let t: u64 = ["train", "valid", "test"].iter()
+            .filter_map(|k| val.get(*k).and_then(|x| x.as_u64()))
+            .sum();
         totals.push(t);
     }
     let sum: u64 = totals.iter().sum();
@@ -316,7 +318,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kirby_bal_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let sp = dir.join("stats.json");
-        std::fs::write(&sp, r#"{"sources":[["big",60,10,10],["small",10,5,5]]}"#).unwrap();
+        std::fs::write(&sp, r#"{"sources":{"big":{"train":60,"valid":10,"test":10},"small":{"train":10,"valid":5,"test":5}}}"#).unwrap();
         assert!((max_source_share(&sp).unwrap() - 0.8).abs() < 1e-9);
         assert!(max_source_share(&dir.join("nope.json")).is_none());
         std::fs::write(&sp, r#"{"total_documents":5}"#).unwrap();
