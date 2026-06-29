@@ -1,5 +1,6 @@
 use std::path::Path;
 use serde::{Serialize, Deserialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillEntry {
@@ -111,9 +112,166 @@ pub fn detect_skills(src: &Path) -> Vec<DetectedSkill> {
     skills
 }
 
+fn expand_home(p: &str) -> PathBuf {
+    if let Some(rest) = p.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(p)
+}
+
+pub fn caps_root(cfg: &crate::config::CapsConfig, project_root: Option<&Path>) -> PathBuf {
+    match project_root {
+        Some(r) => r.join(".kirby").join("caps"),
+        None => expand_home(&cfg.root),
+    }
+}
+
+/// Recursively copy `from` → `to`, skipping symlinks whose target escapes `from`. Enforces a
+/// cumulative byte cap. Returns bytes copied.
+fn copy_tree(from: &Path, to: &Path, root_real: &Path, budget: &mut u64) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            // skip symlinks whose canonical target escapes the source root
+            match std::fs::canonicalize(&path) {
+                Ok(real) if real.starts_with(root_real) => {} // in-tree → fall through as file/dir
+                _ => { eprintln!("kirby caps: skipping symlink {}", path.display()); continue; }
+            }
+        }
+        let name = entry.file_name();
+        let dest = to.join(&name);
+        if path.is_dir() {
+            copy_tree(&path, &dest, root_real, budget)?;
+        } else {
+            let len = meta.len();
+            if len > *budget {
+                return Err(std::io::Error::other("skill exceeds caps max_bytes"));
+            }
+            *budget -= len;
+            std::fs::copy(&path, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+fn sha256_dir(dir: &Path) -> String {
+    let mut files = Vec::new();
+    fn collect(d: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() { collect(&p, base, out); }
+                else if let Ok(rel) = p.strip_prefix(base) {
+                    out.push((rel.to_string_lossy().replace('\\', "/"), p));
+                }
+            }
+        }
+    }
+    collect(dir, dir, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut h = Sha256::new();
+    for (rel, p) in files {
+        h.update(rel.as_bytes());
+        h.update([0u8]);
+        if let Ok(bytes) = std::fs::read(&p) { h.update(&bytes); }
+    }
+    format!("{:x}", h.finalize())
+}
+
+pub fn install(
+    root: &Path,
+    src: &Path,
+    source_label: &str,
+    force: bool,
+    max_bytes: u64,
+) -> std::io::Result<Vec<String>> {
+    let skills_dir = root.join("skills");
+    std::fs::create_dir_all(&skills_dir)?;
+    let skills_real = std::fs::canonicalize(&skills_dir)?;
+    let mut reg = load_registry(root);
+    let mut installed = Vec::new();
+
+    for det in detect_skills(src) {
+        let dest = skills_dir.join(&det.name);
+        // dest must stay under <root>/skills
+        let dest_parent_real = std::fs::canonicalize(dest.parent().unwrap_or(&skills_dir))?;
+        if !dest_parent_real.starts_with(&skills_real) {
+            eprintln!("kirby caps: rejecting out-of-root skill {}", det.name);
+            continue;
+        }
+        if dest.exists() {
+            if !force {
+                eprintln!("kirby caps: {} already installed (use --force)", det.name);
+                continue;
+            }
+            std::fs::remove_dir_all(&dest)?;
+        }
+        let src_real = std::fs::canonicalize(&det.dir)?;
+        let mut budget = max_bytes;
+        copy_tree(&det.dir, &dest, &src_real, &mut budget)?;
+        let sha = sha256_dir(&dest);
+        let rel = format!("skills/{}", det.name);
+        reg.skills.retain(|s| s.name != det.name);
+        reg.skills.push(SkillEntry {
+            name: det.name.clone(),
+            description: det.description,
+            source: source_label.to_string(),
+            path: rel,
+            sha256: sha,
+        });
+        installed.push(det.name);
+    }
+    save_registry(root, &reg)?;
+    Ok(installed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_copies_and_registers() {
+        let base = std::env::temp_dir().join(format!("kirby_inst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src"); let root = base.join("root");
+        std::fs::create_dir_all(src.join("scripts")).unwrap();
+        std::fs::write(src.join("SKILL.md"), "---\nname: pdf-tools\ndescription: D\n---\nbody").unwrap();
+        std::fs::write(src.join("scripts/run.sh"), "echo hi").unwrap();
+
+        let names = install(&root, &src, "https://x/repo", false, 1_000_000).unwrap();
+        assert_eq!(names, vec!["pdf-tools"]);
+        assert!(root.join("skills/pdf-tools/SKILL.md").is_file());
+        assert!(root.join("skills/pdf-tools/scripts/run.sh").is_file()); // sub-dirs copied
+        let reg = load_registry(&root);
+        assert_eq!(reg.skills.len(), 1);
+        assert_eq!(reg.skills[0].name, "pdf-tools");
+        assert_eq!(reg.skills[0].source, "https://x/repo");
+        assert!(!reg.skills[0].sha256.is_empty());
+    }
+
+    #[test]
+    fn install_collision_skips_unless_force() {
+        let base = std::env::temp_dir().join(format!("kirby_coll_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src"); let root = base.join("root");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("SKILL.md"), "---\nname: s\ndescription: v1\n---\n").unwrap();
+        install(&root, &src, "src", false, 1_000_000).unwrap();
+        // change source, reinstall without force → skipped (registry keeps v1)
+        std::fs::write(src.join("SKILL.md"), "---\nname: s\ndescription: v2\n---\n").unwrap();
+        let again = install(&root, &src, "src", false, 1_000_000).unwrap();
+        assert!(again.is_empty(), "collision should skip without --force");
+        assert_eq!(load_registry(&root).skills[0].description, "v1");
+        // force → overwrite
+        let forced = install(&root, &src, "src", true, 1_000_000).unwrap();
+        assert_eq!(forced, vec!["s"]);
+        assert_eq!(load_registry(&root).skills[0].description, "v2");
+    }
 
     #[test]
     fn sanitize_name_rules() {
