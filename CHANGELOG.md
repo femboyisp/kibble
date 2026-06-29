@@ -5,6 +5,19 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Active curation — `build` produces gate-passing datasets
+
+- **Dedup + leakage-safe split:** `build` now collapses rows with the same normalized answer and
+  splits by **answer content** (`split_bucket(answer_key)`) instead of `doc_id`, so identical
+  answers can never land in two splits — exact train↔valid/test leakage is impossible by
+  construction. `stats.json` gains `dropped_duplicates`. On by default; `[curate]` (`dedup`,
+  `leakage_safe_split`) to tune. Consolidated the per-source split/stat logic into one
+  `curate_split` stage.
+- On the real 59,632-row corpus: **duplicate 8.5% → 0%, leakage 14.1% → 0%** (5,694 dupes dropped).
+- Fixed `eval`'s balance metric to read `stats.json`'s object-shaped `sources` (was silently null).
+- Next curation knobs (deferred): source rebalancing, min-length/degeneracy filtering, fuzzy
+  near-dup (MinHash); DPO/pretraining formats.
+
 ## Repositioning — mass knowledge & data
 
 - Dropped the original personal "voice/style" framing. KIRBY is a general knowledge & data

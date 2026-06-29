@@ -7,7 +7,7 @@
 **A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-154%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-159%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -58,7 +58,7 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | `fetch` / `serve` | 💨 **Inhale** | sucks in whatever you point it at (URLs, repos, datasets, file hosts) |
 | `extract` | ⭐ **Copy** | gains the artifact's power — OCR / transcription / PDF / video / office → text |
 | `clean` | 🌬️ **Star Spit** | spits out the junk (mentions, URLs, hashtags, zero-width) |
-| `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset |
+| `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset (**dedups + leakage-safe split**) |
 | `pack` | 🎁 **Mix** | bundles the meal for Kaggle/Unsloth training |
 | `eval` | 🌟 **Star Rod** | grades dataset quality (readiness, dedup, leakage, balance, diversity) + gates CI |
 | `caps` | ✨ **Copy Ability** | inhale a repo's **skills** and keep them in your registry |
