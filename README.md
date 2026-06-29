@@ -72,8 +72,10 @@ Auto-detection covers: **dataset** (`.jsonl`), **codebase** (git URL or code dir
 
 ## Handlers (`kirby fetch` / the serve API)
 
+<img src="assets/kirby-inhale.gif" alt="Kirby inhaling" width="120" align="right">
+
 `fetch` and `/ingest` route a URL to the right downloader, staging the result into the ingest
-tree for `build` to consume:
+tree for `build` to consume — point kirby at a link and it inhales it:
 
 - **git** — shallow clone (proxy-aware, argv-guarded)
 - **HuggingFace dataset** — list + download via the hub API
