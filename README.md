@@ -107,6 +107,8 @@ Every download is size-capped and writes traversal-safe filenames.
 
 ## Serve API
 
+<img src="assets/kirby-warpstar.gif" alt="Kirby on a Warp Star" width="120" align="right">
+
 The Warp Star — point automation at it and jobs come riding in:
 
 ```bash
@@ -145,6 +147,8 @@ are size-capped. Configure under `[extract]` / `[extract.ocr]` / `[extract.trans
 
 ## Cleaning rules
 
+<img src="assets/kirby-clean.png" alt="Cleaning Kirby" width="120" align="right">
+
 `clean` strips, in order: zero-width/replacement chars; `@mentions` (emails preserved);
 `http(s)://` URLs; `#hashtags`, `$TICKERS`, `r/subreddits`; Discord invites; brackets left empty
 after stripping — then normalizes whitespace.
@@ -160,6 +164,11 @@ full extractor (`extract`: OCR / transcription / PDF / video / office), and `bui
 specs for the layered roadmap.
 
 ## Development
+
+<img src="assets/maxim-tomato.png" alt="Maxim Tomato" width="90" align="right">
+
+A Maxim Tomato keeps kirby at full health — **148 tests**, all offline (localhost mocks + stub
+binaries, no real network/tools), clippy clean:
 
 ```bash
 cargo test       # offline tests (no network/external tools — localhost mocks + stub binaries)
