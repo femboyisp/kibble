@@ -7,7 +7,7 @@
 **A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-160%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-154%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -42,7 +42,7 @@ kirby fetch <url> [--name]  # download/resolve a URL into data/ingest/<slug>/ (s
 kirby extract <path|dir>    # turn artifacts → text (OCR / transcription / PDF / video / office) into data/extracted/
 kirby build                 # raw docs + configured sources → train/valid/test JSONL + catalog + stats
 kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
-kirby eval                  # dataset-quality report (being repurposed from voice-fidelity — see Eval)
+kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leakage, balance); gate CI
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 ```
@@ -60,7 +60,7 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | `clean` | 🌬️ **Star Spit** | spits out the junk (mentions, URLs, hashtags, zero-width) |
 | `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset |
 | `pack` | 🎁 **Mix** | bundles the meal for Kaggle/Unsloth training |
-| `eval` | 🌟 **Star Rod** | grades the dataset's quality (coverage, balance, dedup) — *being repurposed* |
+| `eval` | 🌟 **Star Rod** | grades dataset quality (readiness, dedup, leakage, balance, diversity) + gates CI |
 | `caps` | ✨ **Copy Ability** | inhale a repo's **skills** and keep them in your registry |
 
 ## Capabilities (`kirby caps`)
@@ -147,14 +147,21 @@ KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a to
 
 <img src="assets/kirby-eval.gif" alt="Kirby with a spell book" width="120" align="right">
 
-`kirby eval` grades a built dataset's **quality** — coverage and length distribution, source/role/
-topic balance, duplicate/near-duplicate rate, and degenerate-row detection — writing
-`report.json` + `report.md`.
+`kirby eval` grades a built dataset's **training-readiness and quality** (SFT) — valid-row /
+malformed check, exact+normalized **duplicate** rate, train↔valid/test **leakage**, length
+distribution, source **balance** (from `stats.json`), **degenerate** rows, and answer **diversity**
+(distinct-2). It writes `report.{json,md}` with a 0–100 score and per-metric thresholds; **overall
+PASS iff every gated metric passes**.
 
-> **Being repurposed.** `eval` started as a voice-fidelity scorer (the project's original
-> personal use-case). With KIRBY's focus now on **mass knowledge & data**, the voice metric is
-> retired and `eval` is becoming a dataset-quality auditor. The current binary still runs the
-> legacy voice scorer until the repurpose lands.
+```bash
+kirby eval            # report only
+kirby eval --strict   # exit 1 if the dataset fails the gate (block CI / a build)
+```
+
+Thresholds live under `[eval.thresholds]` (see `docs/EVAL.md`). On a real 59k-row corpus it caught
+14% train/valid leakage and 8.5% duplicates — exactly the issues that silently wreck a fine-tune.
+Active curation that *fixes* a failing dataset (dedup/filter/rebalance in `build`) and DPO/
+pretraining formats are the next steps.
 
 ## Extract
 

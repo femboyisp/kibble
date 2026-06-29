@@ -9,9 +9,12 @@ the project is pre-1.0 and unversioned.
 
 - Dropped the original personal "voice/style" framing. KIRBY is a general knowledge & data
   acquisition and curation platform; voice tuning was only the first use-case. Docs reframed.
-- `eval` is being **repurposed** from a voice-fidelity scorer to a **dataset-quality** auditor
-  (coverage, source/role/topic balance, dedup/near-dup, degeneracy). The legacy voice scorer
-  still runs until the repurpose lands.
+- `eval` **repurposed** from a voice-fidelity scorer into a **dataset-quality gate**:
+  `kirby eval [--strict]` reads the built `train/valid/test.jsonl` + `stats.json`, validates SFT
+  readiness, and scores duplication, train↔valid/test leakage, length, source balance, degeneracy,
+  and diversity → `report.{json,md}` with a 0–100 score; `--strict` exits nonzero on FAIL so CI can
+  block a bad dataset. The voice scorer (`VoiceProfile`/LLM judge) is removed. Dataset-shaping
+  prompt defaults de-voiced. (Real-corpus run caught 14% leakage + 8.5% dupes.)
 
 ## Capability registry — Layer 7.1 (agentic harness, skills-first)
 
