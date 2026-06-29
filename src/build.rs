@@ -89,20 +89,6 @@ pub fn doc_to_rows(doc: &Document) -> Vec<Row> {
     rows
 }
 
-pub fn split_rows(rows_with_id: Vec<(String, Row)>) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
-    let (mut train, mut valid, mut test) = (Vec::new(), Vec::new(), Vec::new());
-    for (doc_id, row) in rows_with_id {
-        let b = split_bucket(&doc_id);
-        if b < 78 {
-            train.push(row);
-        } else if b < 90 {
-            valid.push(row);
-        } else {
-            test.push(row);
-        }
-    }
-    (train, valid, test)
-}
 
 pub struct BuildStats {
     pub train: usize,
@@ -110,6 +96,7 @@ pub struct BuildStats {
     pub test: usize,
     pub total_documents: usize,
     pub sources: Vec<(String, usize, usize, usize)>,
+    pub dropped_duplicates: usize,
 }
 
 fn write_split(path: &Path, clean_rows: &[Row], raw_rows: &[Row]) -> std::io::Result<usize> {
@@ -230,13 +217,12 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let docs = load_raw_docs(&raw_root)?;
     let total_documents = docs.len();
 
-    let mut rows_with_id: Vec<(String, Row)> = Vec::new();
-    let mut raw_rows_with_id: Vec<(String, Row)> = Vec::new();
+    let mut all_rows: Vec<RowWithMeta> = Vec::new();
     let mut entries: Vec<CatalogEntry> = Vec::new();
     for doc in &docs {
         let entry = classify(doc, &taxonomy, &overrides);
         for row in doc_to_rows(doc) {
-            rows_with_id.push((doc.doc_id.clone(), row));
+            all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: doc.source.clone(), raw: false });
         }
         entries.push(entry);
     }
@@ -245,7 +231,6 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
     let client = crate::net::build_client(proxy.as_deref())
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
-    let mut source_stats: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut source_meta: Vec<(String, String, usize)> = Vec::new(); // (name, resolved_path, skipped)
     for source in &cfg.source {
         match detect_type(&source.path, source.r#type.as_deref()) {
@@ -259,20 +244,10 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 resolved_source.path = abs_path;
                 let load = load_dataset_rows(&resolved_source)
                     .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
-                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
-                for (id, _) in &load.rows {
-                    match crate::text::split_bucket(id) {
-                        b if b < 78 => t += 1,
-                        b if b < 90 => v += 1,
-                        _ => te += 1,
-                    }
-                }
-                source_stats.push((source.source_name(), t, v, te));
                 source_meta.push((source.source_name(), load.resolved_path.display().to_string(), load.skipped));
-                if source.preserve_code.unwrap_or(false) {
-                    raw_rows_with_id.extend(load.rows);
-                } else {
-                    rows_with_id.extend(load.rows);
+                let raw = source.preserve_code.unwrap_or(false);
+                for (id, row) in load.rows {
+                    all_rows.push(RowWithMeta { row, doc_id: id, source: source.source_name(), raw });
                 }
             }
             SourceType::Codebase => {
@@ -294,17 +269,10 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 };
                 let load = scan_codebase(source, &scan_dir)
                     .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
-                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
-                for (id, _) in &load.rows {
-                    match crate::text::split_bucket(id) {
-                        b if b < 78 => t += 1,
-                        b if b < 90 => v += 1,
-                        _ => te += 1,
-                    }
-                }
-                source_stats.push((source.source_name(), t, v, te));
                 source_meta.push((source.source_name(), scan_dir.display().to_string(), 0));
-                raw_rows_with_id.extend(load.rows);
+                for (id, row) in load.rows {
+                    all_rows.push(RowWithMeta { row, doc_id: id, source: source.source_name(), raw: true });
+                }
             }
             SourceType::Web => {
                 let html = crate::web::fetch_url(&client, &source.path)
@@ -319,19 +287,9 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                     title: name.clone(),
                     is_reference: false,
                 };
-                let rows = doc_to_rows(&doc);
-                let n_rows = rows.len();
-                for row in rows {
-                    rows_with_id.push((doc.doc_id.clone(), row));
+                for row in doc_to_rows(&doc) {
+                    all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                 }
-                // All rows from this URL share one doc_id, so they all land in one split.
-                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
-                match crate::text::split_bucket(&doc.doc_id) {
-                    b if b < 78 => t = n_rows,
-                    b if b < 90 => v = n_rows,
-                    _ => te = n_rows,
-                }
-                source_stats.push((name.clone(), t, v, te));
                 source_meta.push((name, source.path.clone(), 0));
             }
             SourceType::Files => {
@@ -348,7 +306,6 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 let name = source.source_name();
                 let mut paths = Vec::new();
                 collect_text_files(&dir, &mut paths)?;
-                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
                 for path in paths {
                     let rel = path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
                     let text = match std::fs::read_to_string(&path) {
@@ -363,17 +320,10 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                         title: rel.clone(),
                         is_reference: false,
                     };
-                    let bucket = crate::text::split_bucket(&doc.doc_id);
                     for row in doc_to_rows(&doc) {
-                        match bucket {
-                            b if b < 78 => t += 1,
-                            b if b < 90 => v += 1,
-                            _ => te += 1,
-                        }
-                        rows_with_id.push((doc.doc_id.clone(), row));
+                        all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                     }
                 }
-                source_stats.push((name.clone(), t, v, te));
                 source_meta.push((name, dir.display().to_string(), 0));
             }
             SourceType::Blog => {
@@ -393,31 +343,21 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                     title: name.clone(),
                     is_reference: false,
                 };
-                let rows = doc_to_rows(&doc);
-                let n_rows = rows.len();
-                for row in rows {
-                    rows_with_id.push((doc.doc_id.clone(), row));
+                for row in doc_to_rows(&doc) {
+                    all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                 }
-                let (mut t, mut v, mut te) = (0usize, 0usize, 0usize);
-                match crate::text::split_bucket(&doc.doc_id) {
-                    b if b < 78 => t = n_rows,
-                    b if b < 90 => v = n_rows,
-                    _ => te = n_rows,
-                }
-                source_stats.push((name.clone(), t, v, te));
                 source_meta.push((name, file.display().to_string(), 0));
             }
         }
     }
 
-    let (train, valid, test) = split_rows(rows_with_id);
-    let (rtrain, rvalid, rtest) = split_rows(raw_rows_with_id);
+    let curated = curate_split(all_rows, &cfg.curate);
 
     let ds_dir = dataset_dir.clone();
     std::fs::create_dir_all(&ds_dir)?;
-    let n_train = write_split(&ds_dir.join("train.jsonl"), &train, &rtrain)?;
-    let n_valid = write_split(&ds_dir.join("valid.jsonl"), &valid, &rvalid)?;
-    let n_test = write_split(&ds_dir.join("test.jsonl"), &test, &rtest)?;
+    let n_train = write_split(&ds_dir.join("train.jsonl"), &curated.train.clean, &curated.train.raw)?;
+    let n_valid = write_split(&ds_dir.join("valid.jsonl"), &curated.valid.clean, &curated.valid.raw)?;
+    let n_test = write_split(&ds_dir.join("test.jsonl"), &curated.test.clean, &curated.test.raw)?;
 
     // Mirror to data_root/.
     for name in ["train.jsonl", "valid.jsonl", "test.jsonl"] {
@@ -434,14 +374,13 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     for d in &docs {
         *by_source.entry(d.source.clone()).or_insert(0) += 1;
     }
-    let sources_json: serde_json::Map<String, serde_json::Value> = source_stats
+    let meta_by_name: BTreeMap<String, (String, usize)> = source_meta
+        .into_iter().map(|(n, p, s)| (n, (p, s))).collect();
+    let sources_json: serde_json::Map<String, serde_json::Value> = curated.sources
         .iter()
-        .zip(source_meta.iter())
-        .map(|((name, t, v, te), (_, path, skipped))| {
-            (
-                name.clone(),
-                serde_json::json!({ "train": t, "valid": v, "test": te, "resolved_path": path, "skipped": skipped }),
-            )
+        .map(|(name, t, v, te)| {
+            let (path, skipped) = meta_by_name.get(name).cloned().unwrap_or_default();
+            (name.clone(), serde_json::json!({ "train": t, "valid": v, "test": te, "resolved_path": path, "skipped": skipped }))
         })
         .collect();
     let stats = serde_json::json!({
@@ -450,11 +389,13 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         "test_examples": n_test,
         "total_documents": total_documents,
         "documents_by_source": by_source,
+        "dropped_duplicates": curated.dropped_duplicates,
         "sources": sources_json,
     });
     std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
 
-    Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents, sources: source_stats })
+    Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents,
+                    sources: curated.sources, dropped_duplicates: curated.dropped_duplicates })
 }
 
 fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()> {
@@ -584,13 +525,6 @@ mod tests {
         // user content must come from a REFERENCE template
         let u = &rows[0].messages[1].content;
         assert!(u.contains("passage") || u.contains("Summarize this text"));
-    }
-
-    #[test]
-    fn split_rows_buckets_by_doc_id() {
-        let r = Row { messages: vec![] };
-        let (tr, va, te) = split_rows(vec![("twitter:111".to_string(), r)]);
-        assert_eq!(tr.len() + va.len() + te.len(), 1);
     }
 
     #[tokio::test]
@@ -909,5 +843,21 @@ name = \"repo\"
             .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
             .collect::<String>();
         assert!(combined.contains("A real blog paragraph"));
+    }
+
+    #[tokio::test]
+    async fn run_build_dedups_and_writes_stats() {
+        let root = std::env::temp_dir().join(format!("kirby_curbld_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/raw/local/docs")).unwrap();
+        // two identical-content files (different doc_id) + one distinct → 1 dedup drop
+        std::fs::write(root.join("data/raw/local/docs/a.txt"), "the quick brown fox jumps over the lazy dog repeatedly and clearly yes this sentence is definitely long enough to pass the minimum longform character threshold").unwrap();
+        std::fs::write(root.join("data/raw/local/docs/b.txt"), "the quick brown fox jumps over the lazy dog repeatedly and clearly yes this sentence is definitely long enough to pass the minimum longform character threshold").unwrap();
+        std::fs::write(root.join("data/raw/local/docs/c.txt"), "an entirely different sentence about something else altogether here and this one is also comfortably above the minimum longform character threshold too").unwrap();
+        std::fs::write(root.join("kirby.toml"), "[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n").unwrap();
+        let stats = run_build(&root).await.unwrap();
+        assert!(stats.dropped_duplicates >= 1, "identical docs should dedup");
+        let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
+        assert!(s.get("dropped_duplicates").is_some());
     }
 }
