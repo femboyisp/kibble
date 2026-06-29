@@ -166,9 +166,10 @@ pub async fn extract_one(
             crate::web::extract_main_text(&html)
         }
         ArtifactKind::Text => std::fs::read_to_string(path).unwrap_or_default(),
-        ArtifactKind::Pdf | ArtifactKind::Video | ArtifactKind::Office => {
+        ArtifactKind::Pdf => extract_pdf(client, cfg, path).await?,
+        ArtifactKind::Video | ArtifactKind::Office => {
             return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
-                format!("{:?} extraction is not available yet (phase 3.2/3.3): {}", kind, path.display())));
+                format!("{:?} extraction is not available yet (phase 3.3): {}", kind, path.display())));
         }
     };
     Ok(ExtractedDoc { text, kind })
@@ -225,6 +226,59 @@ pub async fn run_extract(
         }
     }
     Ok(count)
+}
+
+async fn pdf_render_ocr(
+    client: &reqwest::Client,
+    cfg: &crate::config::ExtractConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    if cfg.pdf.render_cli.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+            format!("no pdf render backend for {}", path.display())));
+    }
+    let tmp = std::env::temp_dir().join(format!("kirby_pdf_{}_{}", std::process::id(), path.file_stem().and_then(|s| s.to_str()).unwrap_or("doc")));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    let prefix = tmp.join("page");
+    let out = std::process::Command::new(&cfg.pdf.render_cli)
+        .arg("-png").arg(path).arg(&prefix).output()?;
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(std::io::Error::other(format!("pdf render failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    // collect produced PNGs in sorted order
+    let mut pngs: Vec<std::path::PathBuf> = std::fs::read_dir(&tmp)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("png"))
+        .collect();
+    pngs.sort();
+    if pngs.is_empty() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(std::io::Error::other(format!("pdf render produced no pages for {}", path.display())));
+    }
+    let mut parts = Vec::new();
+    for png in &pngs {
+        match ocr_image(client, &cfg.ocr, png).await {
+            Ok(t) => parts.push(t),
+            Err(e) => eprintln!("kirby: page ocr failed for {}: {e}", png.display()),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(parts.join("\n\n"))
+}
+
+pub async fn extract_pdf(
+    client: &reqwest::Client,
+    cfg: &crate::config::ExtractConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    if let Some(t) = pdf_text_layer(path) {
+        if t.trim().chars().count() >= cfg.pdf.min_chars {
+            return Ok(t);
+        }
+    }
+    pdf_render_ocr(client, cfg, path).await
 }
 
 fn pdf_text_layer(path: &Path) -> Option<String> {
@@ -409,6 +463,31 @@ startxref\n404\n\
         let out = pdf_text_layer(&pdf);
         assert!(out.is_some(), "expected text-layer extraction");
         assert!(out.unwrap().contains("Hello PDF"), "expected the embedded text");
+    }
+
+    #[tokio::test]
+    async fn extract_pdf_renders_and_ocrs_when_no_text_layer() {
+        let dir = std::env::temp_dir().join(format!("kirby_pdfren_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        // a "pdf" with no extractable text layer → forces the render path
+        let pdf = dir.join("scan.pdf"); std::fs::write(&pdf, b"not a real pdf text layer").unwrap();
+        // stub pdftoppm: create <prefix>-1.png (last arg is the prefix)
+        let render = dir.join("stub_render.sh");
+        std::fs::write(&render, "#!/bin/sh\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\nprintf 'fakepng' > \"${last}-1.png\"\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&render).status().unwrap();
+        // stub ocr: echo canned page text
+        let ocr = dir.join("stub_ocr.sh");
+        std::fs::write(&ocr, "#!/bin/sh\necho 'OCR PAGE TEXT'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&ocr).status().unwrap();
+
+        let cfg = crate::config::ExtractConfig {
+            pdf: crate::config::PdfConfig { render_cli: render.to_string_lossy().into_owned(), min_chars: 50 },
+            ocr: crate::config::OcrConfig { base_url: String::new(), model: String::new(), cli: ocr.to_string_lossy().into_owned() },
+            ..Default::default()
+        };
+        let client = crate::net::build_client(None).unwrap();
+        let text = extract_pdf(&client, &cfg, &pdf).await.unwrap();
+        assert!(text.contains("OCR PAGE TEXT"), "expected rendered-page OCR text, got: {text}");
     }
 
     #[test]
