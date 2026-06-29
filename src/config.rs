@@ -108,6 +108,23 @@ pub struct EvalConfig {
     pub judge: JudgeConfig,
 }
 
+fn default_pdf_render_cli() -> String { "pdftoppm".to_string() }
+fn default_pdf_min_chars() -> usize { 50 }
+
+#[derive(Debug, Deserialize)]
+pub struct PdfConfig {
+    #[serde(default = "default_pdf_render_cli")]
+    pub render_cli: String,
+    #[serde(default = "default_pdf_min_chars")]
+    pub min_chars: usize,
+}
+
+impl Default for PdfConfig {
+    fn default() -> Self {
+        PdfConfig { render_cli: default_pdf_render_cli(), min_chars: default_pdf_min_chars() }
+    }
+}
+
 fn default_extract_out() -> String { "data/extracted".to_string() }
 fn default_extract_max_bytes() -> u64 { 524_288_000 }
 
@@ -151,6 +168,8 @@ pub struct ExtractConfig {
     pub transcribe: TranscribeConfig,
     #[serde(default)]
     pub web: ExtractWebConfig,
+    #[serde(default)]
+    pub pdf: PdfConfig,
 }
 
 impl Default for ExtractConfig {
@@ -161,6 +180,7 @@ impl Default for ExtractConfig {
             ocr: OcrConfig::default(),
             transcribe: TranscribeConfig::default(),
             web: ExtractWebConfig::default(),
+            pdf: PdfConfig::default(),
         }
     }
 }
@@ -475,6 +495,17 @@ mod tests {
         assert_eq!(cfg.extract.out, "ex");
         assert_eq!(cfg.extract.ocr.base_url, "http://o");
         assert_eq!(cfg.extract.ocr.cli, "tesseract");
+    }
+
+    #[test]
+    fn extract_pdf_defaults_and_override() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.extract.pdf.render_cli, "pdftoppm");
+        assert_eq!(def.extract.pdf.min_chars, 50);
+
+        let cfg: KirbyConfig = toml::from_str("[extract.pdf]\nrender_cli = \"mutool\"\nmin_chars = 10\n").unwrap();
+        assert_eq!(cfg.extract.pdf.render_cli, "mutool");
+        assert_eq!(cfg.extract.pdf.min_chars, 10);
     }
 
     #[test]
