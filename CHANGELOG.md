@@ -14,6 +14,11 @@ the project is pre-1.0 and unversioned.
   `leakage_safe_split`) to tune. Consolidated the per-source split/stat logic into one
   `curate_split` stage.
 - On the real 59,632-row corpus: **duplicate 8.5% → 0%, leakage 14.1% → 0%** (5,694 dupes dropped).
+- **Curation filters:** `build` also drops malformed (non-SFT-valid), degenerate (empty/echo), and
+  too-short rows (`[curate]` `drop_malformed`/`drop_degenerate`/`min_answer_chars`, default
+  on/on/20), reported as `dropped_filtered`. The degeneracy check is clean-aware (matches the
+  post-`clean_text` content `eval` reads), so a filtered build clears eval's
+  `malformed_rate`/`degenerate_rate`/`short_rate` by construction (verified: real build → all 0).
 - Fixed `eval`'s balance metric to read `stats.json`'s object-shaped `sources` (was silently null).
 - Next curation knobs (deferred): source rebalancing, min-length/degeneracy filtering, fuzzy
   near-dup (MinHash); DPO/pretraining formats.

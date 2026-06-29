@@ -7,7 +7,7 @@
 **A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-159%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-164%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -109,8 +109,13 @@ dataset_dir = "data/datasets/unsloth"  # where build writes splits + stats
 
 Auto-detection covers: **dataset** (`.jsonl`), **codebase** (git URL or code dir), **web** (URL),
 **blog** (`.html`), **files** (`.txt`/`.md` dir). Code content bypasses the prose cleaner
-(`$VAR`/URLs/paths preserved); prose is cleaned. The split is deterministic (78/12/10 by
-`SHA256(doc_id)`), so re-running is stable.
+(`$VAR`/URLs/paths preserved); prose is cleaned.
+
+**Curation (on by default, `[curate]`):** before writing, `build` drops malformed / degenerate /
+too-short rows, deduplicates identical answers, and splits **by answer content**
+(`SHA256(answer) %100` → 78/12/10) so identical answers can never land in two splits — making
+exact train↔valid/test leakage impossible by construction. Deterministic; `stats.json` reports
+`dropped_duplicates` + `dropped_filtered`.
 
 ## Handlers (`kirby fetch` / the serve API)
 
