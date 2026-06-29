@@ -2,55 +2,6 @@ use crate::clean::clean_text;
 use md5::{Digest as Md5Digest, Md5};
 use sha2::Sha256;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn topic_from_title_normalizes() {
-        assert_eq!(topic_from_title("my_cool-post"), "my cool post");
-        assert_eq!(topic_from_title(""), "this topic");
-    }
-
-    #[test]
-    fn short_text_is_single_chunk() {
-        assert_eq!(chunk_text("hello world", 3500), vec!["hello world".to_string()]);
-        assert!(chunk_text("   ", 3500).is_empty());
-    }
-
-    #[test]
-    fn long_text_splits_with_overlap() {
-        let para = "x".repeat(2000);
-        let text = format!("{para}\n\n{para}"); // ~4002 chars, one paragraph break
-        let chunks = chunk_text(&text, 3500);
-        assert!(chunks.len() >= 2);
-    }
-
-    #[test]
-    fn split_bucket_is_deterministic_and_in_range() {
-        let b = split_bucket("twitter:111");
-        assert_eq!(b, split_bucket("twitter:111"));
-        assert!(b < 100);
-    }
-
-    #[test]
-    fn split_bucket_matches_python_full_sha256_mod_100() {
-        // Expected values precomputed in Python:
-        //   python3 -c "import hashlib; print(int(hashlib.sha256(b'twitter:111').hexdigest(),16)%100)"
-        // twitter:111 -> 46 ; blog:hello -> 56 ; textfile:phrack_1 -> 66
-        assert_eq!(split_bucket("twitter:111"), 46);
-        assert_eq!(split_bucket("blog:hello"), 56);
-        assert_eq!(split_bucket("textfile:phrack_1"), 66);
-    }
-
-    #[test]
-    fn pick_template_is_deterministic() {
-        let templates = ["a {topic}", "b {topic}", "c {topic}"];
-        let first = pick_template("doc:1", 0, &templates);
-        assert_eq!(first, pick_template("doc:1", 0, &templates));
-    }
-}
-
 pub fn topic_from_title(title: &str) -> String {
     // Use the stem; replace separators; collapse whitespace; truncate to 120.
     let stem = std::path::Path::new(title)
@@ -131,4 +82,53 @@ pub fn pick_template<'a>(doc_id: &str, chunk_idx: usize, templates: &'a [&'a str
     let digest = Md5::digest(key.as_bytes());
     let n = u128::from_be_bytes(digest.into());
     templates[(n % templates.len() as u128) as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topic_from_title_normalizes() {
+        assert_eq!(topic_from_title("my_cool-post"), "my cool post");
+        assert_eq!(topic_from_title(""), "this topic");
+    }
+
+    #[test]
+    fn short_text_is_single_chunk() {
+        assert_eq!(chunk_text("hello world", 3500), vec!["hello world".to_string()]);
+        assert!(chunk_text("   ", 3500).is_empty());
+    }
+
+    #[test]
+    fn long_text_splits_with_overlap() {
+        let para = "x".repeat(2000);
+        let text = format!("{para}\n\n{para}"); // ~4002 chars, one paragraph break
+        let chunks = chunk_text(&text, 3500);
+        assert!(chunks.len() >= 2);
+    }
+
+    #[test]
+    fn split_bucket_is_deterministic_and_in_range() {
+        let b = split_bucket("twitter:111");
+        assert_eq!(b, split_bucket("twitter:111"));
+        assert!(b < 100);
+    }
+
+    #[test]
+    fn split_bucket_matches_python_full_sha256_mod_100() {
+        // Expected values precomputed in Python:
+        //   python3 -c "import hashlib; print(int(hashlib.sha256(b'twitter:111').hexdigest(),16)%100)"
+        // twitter:111 -> 46 ; blog:hello -> 56 ; textfile:phrack_1 -> 66
+        assert_eq!(split_bucket("twitter:111"), 46);
+        assert_eq!(split_bucket("blog:hello"), 56);
+        assert_eq!(split_bucket("textfile:phrack_1"), 66);
+    }
+
+    #[test]
+    fn pick_template_is_deterministic() {
+        let templates = ["a {topic}", "b {topic}", "c {topic}"];
+        let first = pick_template("doc:1", 0, &templates);
+        assert_eq!(first, pick_template("doc:1", 0, &templates));
+    }
 }
