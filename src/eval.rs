@@ -1,5 +1,136 @@
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::Path;
+
+pub struct Row {
+    pub user: String,
+    pub assistant: String,
+}
+
+pub struct SplitParse {
+    pub rows: Vec<Row>,
+    pub malformed: usize,
+    pub total: usize,
+}
+
+pub fn norm_key(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Parse one split. A line is a valid SFT row iff `messages` is a non-empty array whose entries
+/// all have a role in {system,user,assistant} with non-empty content, and it has >=1 user and
+/// >=1 assistant turn. Missing file → empty.
+pub fn parse_split(path: &Path) -> SplitParse {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return SplitParse { rows: Vec::new(), malformed: 0, total: 0 },
+    };
+    let (mut rows, mut malformed, mut total) = (Vec::new(), 0usize, 0usize);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() { continue; }
+        total += 1;
+        let v: Value = match serde_json::from_str(line) { Ok(v) => v, Err(_) => { malformed += 1; continue; } };
+        let msgs = match v.get("messages").and_then(|m| m.as_array()) {
+            Some(m) if !m.is_empty() => m,
+            _ => { malformed += 1; continue; }
+        };
+        let mut ok = true;
+        let (mut last_user, mut last_asst) = (None, None);
+        for m in msgs {
+            let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("");
+            let content = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
+            if !matches!(role, "system" | "user" | "assistant") || content.trim().is_empty() {
+                ok = false; break;
+            }
+            if role == "user" { last_user = Some(content.to_string()); }
+            if role == "assistant" { last_asst = Some(content.to_string()); }
+        }
+        match (ok, last_user, last_asst) {
+            (true, Some(u), Some(a)) => rows.push(Row { user: u, assistant: a }),
+            _ => malformed += 1,
+        }
+    }
+    SplitParse { rows, malformed, total }
+}
+
+pub fn duplicate_rate(rows: &[Row]) -> f64 {
+    if rows.is_empty() { return 0.0; }
+    let distinct: HashSet<String> = rows.iter().map(|r| norm_key(&r.assistant)).collect();
+    (rows.len() - distinct.len()) as f64 / rows.len() as f64
+}
+
+pub fn leakage_rate(train: &[Row], held: &[Row]) -> f64 {
+    if held.is_empty() { return 0.0; }
+    let keys: HashSet<String> = train.iter().map(|r| norm_key(&r.assistant)).collect();
+    let leaked = held.iter().filter(|r| keys.contains(&norm_key(&r.assistant))).count();
+    leaked as f64 / held.len() as f64
+}
+
+pub struct LengthStats {
+    pub min: usize,
+    pub median: usize,
+    pub p90: usize,
+    pub max: usize,
+    pub short_rate: f64,
+    pub long_count: usize,
+}
+
+pub fn length_stats(rows: &[Row], short_char_min: usize, long_max: usize) -> LengthStats {
+    if rows.is_empty() {
+        return LengthStats { min: 0, median: 0, p90: 0, max: 0, short_rate: 0.0, long_count: 0 };
+    }
+    let mut lens: Vec<usize> = rows.iter().map(|r| r.assistant.chars().count()).collect();
+    lens.sort_unstable();
+    let n = lens.len();
+    let pct = |p: f64| lens[((p * (n as f64 - 1.0)).round() as usize).min(n - 1)];
+    let short = lens.iter().filter(|&&l| l < short_char_min).count();
+    let long = lens.iter().filter(|&&l| l > long_max).count();
+    LengthStats {
+        min: lens[0], median: pct(0.5), p90: pct(0.9), max: lens[n - 1],
+        short_rate: short as f64 / n as f64, long_count: long,
+    }
+}
+
+pub fn degenerate_rate(rows: &[Row], short_char_min: usize) -> f64 {
+    if rows.is_empty() { return 0.0; }
+    let bad = rows.iter().filter(|r| {
+        let a = r.assistant.trim();
+        a.is_empty()
+            || a.chars().count() < short_char_min
+            || norm_key(&r.assistant) == norm_key(&r.user)
+    }).count();
+    bad as f64 / rows.len() as f64
+}
+
+pub fn distinct2(rows: &[Row]) -> f64 {
+    let mut total = 0usize;
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for r in rows {
+        let words: Vec<String> = r.assistant.split_whitespace().map(|w| w.to_lowercase()).collect();
+        for w in words.windows(2) {
+            total += 1;
+            seen.insert((w[0].clone(), w[1].clone()));
+        }
+    }
+    if total == 0 { return 1.0; }
+    seen.len() as f64 / total as f64
+}
+
+pub fn max_source_share(stats_path: &Path) -> Option<f64> {
+    let text = std::fs::read_to_string(stats_path).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let sources = v.get("sources")?.as_array()?;
+    let mut totals = Vec::new();
+    for s in sources {
+        let arr = s.as_array()?;
+        let t: u64 = arr.iter().skip(1).filter_map(|x| x.as_u64()).sum(); // [name, train, valid, test]
+        totals.push(t);
+    }
+    let sum: u64 = totals.iter().sum();
+    if sum == 0 { return None; }
+    Some(*totals.iter().max().unwrap_or(&0) as f64 / sum as f64)
+}
 
 pub struct Prompt {
     pub id: String,
@@ -488,6 +619,77 @@ pub async fn generate_completion(
 mod tests {
     use super::*;
     use std::fs;
+
+    fn qrow(u: &str, a: &str) -> Row { Row { user: u.into(), assistant: a.into() } }
+
+    #[test]
+    fn q_norm_key_normalizes() {
+        assert_eq!(norm_key("  Hello   World \n"), "hello world");
+        assert_eq!(norm_key("A\tB"), "a b");
+    }
+
+    #[test]
+    fn q_parse_split_counts_valid_and_malformed() {
+        let dir = std::env::temp_dir().join(format!("kirby_ps_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("train.jsonl");
+        let lines = [
+            r#"{"messages":[{"role":"system","content":"s"},{"role":"user","content":"q"},{"role":"assistant","content":"a"}]}"#,
+            r#"{"messages":[{"role":"user","content":"q2"},{"role":"assistant","content":"a2"}]}"#,
+            r#"{"messages":[{"role":"user","content":"only user"}]}"#,
+            r#"{"messages":[{"role":"user","content":"q"},{"role":"assistant","content":""}]}"#,
+            "not json",
+        ].join("\n");
+        std::fs::write(&p, lines).unwrap();
+        let sp = parse_split(&p);
+        assert_eq!(sp.total, 5);
+        assert_eq!(sp.rows.len(), 2);
+        assert_eq!(sp.malformed, 3);
+        assert_eq!(sp.rows[0].assistant, "a");
+        assert_eq!(parse_split(&dir.join("nope.jsonl")).total, 0);
+    }
+
+    #[test]
+    fn q_duplicate_and_leakage() {
+        let rows = vec![qrow("q","Same Answer"), qrow("q","same   answer"), qrow("q","other")];
+        assert!((duplicate_rate(&rows) - (1.0/3.0)).abs() < 1e-9);
+        assert_eq!(duplicate_rate(&[]), 0.0);
+        let train = vec![qrow("q","leaked answer"), qrow("q","train only")];
+        let held = vec![qrow("q","Leaked   Answer"), qrow("q","held only")];
+        assert!((leakage_rate(&train, &held) - 0.5).abs() < 1e-9);
+        assert_eq!(leakage_rate(&train, &[]), 0.0);
+    }
+
+    #[test]
+    fn q_length_degen_diversity() {
+        let rows = vec![qrow("q","tiny"), qrow("q",&"x".repeat(100)), qrow("q",&"y".repeat(50))];
+        let ls = length_stats(&rows, 20, 3500);
+        assert_eq!(ls.min, 4);
+        assert_eq!(ls.max, 100);
+        assert!((ls.short_rate - (1.0/3.0)).abs() < 1e-9);
+        assert_eq!(ls.long_count, 0);
+        let degs = vec![
+            qrow("a normal user turn that is fairly long","a perfectly fine sufficiently long assistant answer"),
+            qrow("echo me back exactly as i wrote it","echo me back exactly as i wrote it"),
+            qrow("q","ok"),
+        ];
+        assert!((degenerate_rate(&degs, 20) - (2.0/3.0)).abs() < 1e-9);
+        let templated = vec![qrow("q","same words over and over"), qrow("q","same words over and over")];
+        let varied = vec![qrow("q","alpha beta gamma delta epsilon"), qrow("q","one two three four five")];
+        assert!(distinct2(&varied) > distinct2(&templated));
+    }
+
+    #[test]
+    fn q_max_source_share() {
+        let dir = std::env::temp_dir().join(format!("kirby_bal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let sp = dir.join("stats.json");
+        std::fs::write(&sp, r#"{"sources":[["big",60,10,10],["small",10,5,5]]}"#).unwrap();
+        assert!((max_source_share(&sp).unwrap() - 0.8).abs() < 1e-9);
+        assert!(max_source_share(&dir.join("nope.json")).is_none());
+        std::fs::write(&sp, r#"{"total_documents":5}"#).unwrap();
+        assert!(max_source_share(&sp).is_none());
+    }
 
     #[test]
     fn loads_prompts_flattened() {
