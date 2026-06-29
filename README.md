@@ -6,6 +6,12 @@
 
 **A fast Rust ingestion & dataset toolkit — consume anything, gain its powers.**
 
+![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
+![tests](https://img.shields.io/badge/tests-148%20passing-FF9CCB)
+![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
+![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
+![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
+
 </div>
 
 > Named after [Kirby](https://en.wikipedia.org/wiki/Kirby_(character)): inhale whatever you point
@@ -40,6 +46,19 @@ kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{
 ```
 
 The full loop: **fetch/ingest → build → pack → train (Kaggle/Unsloth) → eval.**
+
+### Copy abilities
+
+Every command is one of Kirby's abilities — point him at something and he gains its power:
+
+| Command | Ability | What it does |
+|---------|---------|--------------|
+| `fetch` / `serve` | 💨 **Inhale** | sucks in whatever you point it at (URLs, repos, datasets, file hosts) |
+| `extract` | ⭐ **Copy** | gains the artifact's power — OCR / transcription / PDF / video / office → text |
+| `clean` | 🌬️ **Star Spit** | spits out the junk (mentions, URLs, hashtags, zero-width) |
+| `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset |
+| `pack` | 🎁 **Mix** | bundles the meal for Kaggle/Unsloth training |
+| `eval` | 🌟 **Star Rod** | scores how well the trained model sounds like you |
 
 ## Sources (`kirby.toml`)
 
@@ -87,6 +106,10 @@ tree for `build` to consume — point kirby at a link and it inhales it:
 Every download is size-capped and writes traversal-safe filenames.
 
 ## Serve API
+
+<img src="assets/kirby-warpstar.gif" alt="Kirby on a Warp Star" width="120" align="right">
+
+The Warp Star — point automation at it and jobs come riding in:
 
 ```bash
 KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a token

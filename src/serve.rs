@@ -161,7 +161,7 @@ pub async fn run_serve(repo_root: &std::path::Path) -> std::io::Result<()> {
     let state = state_from_config(repo_root, token)?;
     let router = build_router(state);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    println!("kirby serve listening on {bind}");
+    println!("⭐ kirby serve — Warp Star ready on {bind}");
     axum::serve(listener, router).await
 }
 

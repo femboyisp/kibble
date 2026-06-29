@@ -20,7 +20,12 @@ mod fetch;
 mod extract;
 
 #[derive(Parser)]
-#[command(name = "kirby", about = "Style-tuning data toolkit")]
+#[command(
+    name = "kirby",
+    version,
+    about = "consume anything, gain its powers — a fast ingestion & dataset toolkit",
+    before_help = "  (っ◔◡◔)づ  ⭐ kirby ⭐  — inhale · copy · cook"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
