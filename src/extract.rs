@@ -248,11 +248,20 @@ async fn pdf_render_ocr(
         return Err(std::io::Error::other(format!("pdf render failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
     // collect produced PNGs in sorted order
-    let mut pngs: Vec<std::path::PathBuf> = std::fs::read_dir(&tmp)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("png"))
-        .collect();
-    pngs.sort();
+    let pngs: Vec<std::path::PathBuf> = match std::fs::read_dir(&tmp) {
+        Ok(rd) => {
+            let mut v: Vec<std::path::PathBuf> = rd
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("png"))
+                .collect();
+            v.sort();
+            v
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+    };
     if pngs.is_empty() {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(std::io::Error::other(format!("pdf render produced no pages for {}", path.display())));
@@ -265,6 +274,10 @@ async fn pdf_render_ocr(
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
+    // Every page failed OCR — don't silently emit an empty extraction.
+    if parts.is_empty() {
+        return Err(std::io::Error::other(format!("all {} page(s) failed OCR for {}", pngs.len(), path.display())));
+    }
     Ok(parts.join("\n\n"))
 }
 
@@ -488,6 +501,28 @@ startxref\n404\n\
         let client = crate::net::build_client(None).unwrap();
         let text = extract_pdf(&client, &cfg, &pdf).await.unwrap();
         assert!(text.contains("OCR PAGE TEXT"), "expected rendered-page OCR text, got: {text}");
+    }
+
+    #[tokio::test]
+    async fn extract_pdf_errors_when_all_pages_fail_ocr() {
+        // render succeeds (a page png is produced) but OCR fails on every page →
+        // must error, not silently return empty text.
+        let dir = std::env::temp_dir().join(format!("kirby_pdfallfail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("scan.pdf"); std::fs::write(&pdf, b"no text layer here").unwrap();
+        let render = dir.join("stub_render.sh");
+        std::fs::write(&render, "#!/bin/sh\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\nprintf 'fakepng' > \"${last}-1.png\"\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&render).status().unwrap();
+        let ocr = dir.join("failing_ocr.sh");
+        std::fs::write(&ocr, "#!/bin/sh\nexit 1\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&ocr).status().unwrap();
+        let cfg = crate::config::ExtractConfig {
+            pdf: crate::config::PdfConfig { render_cli: render.to_string_lossy().into_owned(), min_chars: 50 },
+            ocr: crate::config::OcrConfig { base_url: String::new(), model: String::new(), cli: ocr.to_string_lossy().into_owned() },
+            ..Default::default()
+        };
+        let client = crate::net::build_client(None).unwrap();
+        assert!(extract_pdf(&client, &cfg, &pdf).await.is_err(), "all-pages-fail must error, not return empty");
     }
 
     #[test]
