@@ -122,6 +122,8 @@ KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a to
 
 ## Eval
 
+<img src="assets/kirby-eval.gif" alt="Kirby with a spell book" width="120" align="right">
+
 `kirby eval` scores a trained adapter's "does it sound like me?" with a blended signal: a
 deterministic heuristic voice profile + a configurable LLM judge (Anthropic or OpenAI-compatible)
 anchored on real held-out posts. Writes `report.json` + `report.md`. Keys come from env only.
