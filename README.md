@@ -1,58 +1,113 @@
 # kirby
 
-A fast Rust toolkit for building style-tuning datasets from your own writing.
+**A fast Rust ingestion & dataset toolkit — consume anything, turn it into training data.**
 
-`kirby` ingests local sources (a Twitter/X GDPR archive, a tree of `.txt`/`.md`
-files) and runs them through one tested cleaning pass before they become training
-data. It's the data half of a style-tuning pipeline; model training stays in
-Python (Unsloth/QLoRA).
+`kirby` acquires content from almost anywhere (local files, git repos, websites, HuggingFace
+datasets, file hosts, archives), cleans and catalogs it, builds chat-format training JSONL,
+packs it for training, and scores the resulting model's voice fidelity. It can also run as an
+HTTP service so bots/automation can submit links for ingestion.
+
+The heavy lifting (model training, OCR, embeddings) lives in external backends; `kirby` is the
+fast, dependency-light orchestrator that routes to them and produces clean, deterministic
+datasets. Personal voice/style tuning is one first-class use-case — not the whole tool.
 
 ## Install
 
 ```bash
-cargo build --release
+cargo build --release   # binary at target/release/kirby
 ```
 
-The binary is `target/release/kirby`.
+## Commands
 
-## Usage
+```
+kirby clean                 # apply the text-cleaning rules to stdin → stdout
+kirby ingest <source>       # pull a local source (twitter archive, textfiles) into data/raw/me/
+kirby fetch <url> [--name]  # download/resolve a URL into data/ingest/<slug>/ (see Handlers)
+kirby build                 # raw docs + configured sources → train/valid/test JSONL + catalog + stats
+kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
+kirby eval                  # score a trained adapter's voice fidelity (heuristic + LLM judge)
+kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
+```
+
+The full loop: **fetch/ingest → build → pack → train (Kaggle/Unsloth) → eval.**
+
+## Sources (`kirby.toml`)
+
+`build` ingests the local raw tree **plus** any `[[source]]` declared in `kirby.toml`. Source
+types are auto-detected from the path (with an explicit `type` override):
+
+```toml
+[[source]]
+path = "https://github.com/you/repo"   # codebase (cloned, scanned)
+[[source]]
+path = "data/external/chat.jsonl"      # dataset (folded into the splits)
+system_prompt = "Answer in my voice."  #   optional per-source prompt injection
+[[source]]
+path = "https://blog.example.com/post" # web (fetched → main text extracted)
+[[source]]
+path = "notes/"                        # files dir (.txt/.md → prose rows)
+
+[network]
+proxy = "socks5://127.0.0.1:9050"      # all outbound traffic is proxy-aware (else *_PROXY env)
+
+[paths]
+data_root   = "data"                   # raw/catalog/mirror base
+dataset_dir = "data/datasets/unsloth"  # where build writes splits + stats
+```
+
+Auto-detection covers: **dataset** (`.jsonl`), **codebase** (git URL or code dir), **web** (URL),
+**blog** (`.html`), **files** (`.txt`/`.md` dir). Code content bypasses the prose cleaner
+(`$VAR`/URLs/paths preserved); prose is cleaned. The split is deterministic (78/12/10 by
+`SHA256(doc_id)`), so re-running is stable.
+
+## Handlers (`kirby fetch` / the serve API)
+
+`fetch` and `/ingest` route a URL to the right downloader, staging the result into the ingest
+tree for `build` to consume:
+
+- **git** — shallow clone (proxy-aware, argv-guarded)
+- **HuggingFace dataset** — list + download via the hub API
+- **open HTTP directory** — crawl `<a href>` links; **direct HTTP file** — stream download
+- **archives** — `.zip` / `.tar.gz` extracted (zip-slip & symlink safe)
+- **Dropbox / Google Drive / MediaFire / gofile** — share-link resolvers
+- **mega.nz** — public file & folder links, downloaded and **decrypted** (hand-rolled AES-128)
+
+Every download is size-capped and writes traversal-safe filenames.
+
+## Serve API
 
 ```bash
-# Clean text from stdin (strip rules below) and print to stdout
-echo "hi @bob see https://x.com/p #cool" | kirby clean
-# -> hi see
-
-# Ingest the local Twitter GDPR archive (twitter/data/tweets.js)
-#   -> writes one cleaned tweet_<id>.txt per tweet into data/raw/me/twitter/
-kirby ingest twitter
-
-# Ingest a tree of .txt / .md files (textfiles/)
-#   -> writes cleaned, flattened files into data/raw/me/textfiles/
-kirby ingest textfiles
+KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a token
 ```
+
+- `GET /health` (open) · `POST /ingest {url,name?}` → `{job_id}` · `GET /jobs/{id}` → status
+- Bearer-token auth on ingest/jobs; an **SSRF guard** rejects loopback/private/link-local IPs
+  (incl. IPv4-mapped IPv6 and userinfo tricks) with an `allow_hosts` bypass; in-memory job
+  registry. Default bind is `127.0.0.1`; front with a reverse proxy to expose it.
+
+## Eval
+
+`kirby eval` scores a trained adapter's "does it sound like me?" with a blended signal: a
+deterministic heuristic voice profile + a configurable LLM judge (Anthropic or OpenAI-compatible)
+anchored on real held-out posts. Writes `report.json` + `report.md`. Keys come from env only.
 
 ## Cleaning rules
 
-The `clean` module strips, in order:
+`clean` strips, in order: zero-width/replacement chars; `@mentions` (emails preserved);
+`http(s)://` URLs; `#hashtags`, `$TICKERS`, `r/subreddits`; Discord invites; brackets left empty
+after stripping — then normalizes whitespace.
 
-- zero-width and replacement characters
-- `@mentions` (email addresses like `me@example.com` are preserved)
-- `http(s)://` URLs
-- `#hashtags`, `$TICKERS`, `r/subreddits`
-- Discord invites (`discord.gg/…`, `discord.com/invite/…`)
-- brackets left empty after stripping — `()`, `[]`, `{}`
+## Roadmap
 
-then normalizes whitespace and blank-line runs.
+`kirby` is growing into a full **consume-anything** platform. Shipped: acquisition (fetch/serve +
+handlers), build/pack/eval. Next: a **pluggable extractor** (OCR / transcription / doc-parse →
+text), discovery + crawl, embeddings + smarter auto-classify, a tunable training mix, RAG (text +
+visual), and an auto-tune harness with observability. See the design specs for the layered
+roadmap.
 
 ## Development
 
 ```bash
-cargo test      # unit tests (clean rules + ingest)
+cargo test       # offline tests (no network/external tools — localhost mocks + stub binaries)
 cargo clippy
 ```
-
-## Status
-
-Phase 1: CLI scaffold, cleaning module, and Twitter + textfiles ingest.
-Planned next: GitHub ingest, role/topic catalog, chat-JSONL build stage, and a
-voice-fidelity eval harness.
