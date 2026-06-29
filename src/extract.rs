@@ -99,6 +99,52 @@ pub async fn ocr_image(
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("no OCR backend configured for {}", path.display())))
 }
 
+async fn transcribe_endpoint(
+    client: &reqwest::Client,
+    tr: &crate::config::TranscribeConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio").to_string();
+    let part = reqwest::multipart::Part::bytes(bytes).file_name(fname);
+    let form = reqwest::multipart::Form::new().text("model", tr.model.clone()).part("file", part);
+    let key = std::env::var("OPENAI_API_KEY").unwrap_or_default();
+    let mut req = client.post(format!("{}/audio/transcriptions", tr.base_url));
+    if !key.is_empty() { req = req.header("authorization", format!("Bearer {key}")); }
+    let text = req.multipart(form).send().await.and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("transcribe endpoint failed: {e}")))?
+        .text().await.map_err(|e| std::io::Error::other(format!("transcribe read failed: {e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string())
+}
+
+fn transcribe_cli(cli: &str, path: &Path) -> std::io::Result<String> {
+    // Convention: `<cli> <audio>` prints the transcript to stdout.
+    let out = std::process::Command::new(cli).arg(path).output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!("transcribe cli failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub async fn transcribe_audio(
+    client: &reqwest::Client,
+    tr: &crate::config::TranscribeConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    if !tr.base_url.is_empty() {
+        match transcribe_endpoint(client, tr, path).await {
+            Ok(t) => return Ok(t),
+            Err(e) => { if tr.cli.is_empty() { return Err(e); } eprintln!("kirby: transcribe endpoint failed, trying cli: {e}"); }
+        }
+    }
+    if !tr.cli.is_empty() {
+        return transcribe_cli(&tr.cli, path);
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("no transcription backend configured for {}", path.display())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +186,43 @@ mod tests {
         let client = crate::net::build_client(None).unwrap();
         let text = ocr_image(&client, &ocr, &img).await.unwrap();
         assert!(text.contains("STUB OCR OUT"));
+    }
+
+    #[tokio::test]
+    async fn transcribe_via_endpoint() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 4096]; let _ = s.read(&mut b);
+                let body = r#"{"text":"TRANSCRIBED ENDPOINT TEXT"}"#;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()); let _ = s.write_all(body.as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("kirby_tr_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let aud = dir.join("a.mp3"); std::fs::write(&aud, b"audio bytes").unwrap();
+        let tr = crate::config::TranscribeConfig { base_url: format!("http://127.0.0.1:{port}/v1"), model: "whisper-1".into(), cli: String::new() };
+        let client = crate::net::build_client(None).unwrap();
+        let text = transcribe_audio(&client, &tr, &aud).await.unwrap();
+        assert_eq!(text, "TRANSCRIBED ENDPOINT TEXT");
+    }
+
+    #[tokio::test]
+    async fn transcribe_via_cli_fallback() {
+        let dir = std::env::temp_dir().join(format!("kirby_trcli_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let aud = dir.join("a.wav"); std::fs::write(&aud, b"x").unwrap();
+        let stub = dir.join("stub_tr.sh");
+        std::fs::write(&stub, "#!/bin/sh\necho 'STUB TRANSCRIPT'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
+        let tr = crate::config::TranscribeConfig { base_url: String::new(), model: String::new(), cli: stub.to_string_lossy().into_owned() };
+        let client = crate::net::build_client(None).unwrap();
+        let text = transcribe_audio(&client, &tr, &aud).await.unwrap();
+        assert!(text.contains("STUB TRANSCRIPT"));
     }
 
     #[test]
