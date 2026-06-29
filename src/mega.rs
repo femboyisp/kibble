@@ -407,7 +407,7 @@ mod tests {
         let wrapped_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&wrapped);
         // attrs for the file node, CBC-encrypted with faes
         let mut attr = b"MEGA{\"n\":\"inside.txt\"}".to_vec();
-        while attr.len() % 16 != 0 { attr.push(0); }
+        while !attr.len().is_multiple_of(16) { attr.push(0); }
         let at_ct = {
             let cipher = Aes128::new(&Array::from(faes));
             let mut out = Vec::new(); let mut prev = [0u8; 16];
@@ -463,14 +463,14 @@ mod tests {
         use std::net::TcpListener;
 
         let mut key32 = [0u8; 32];
-        for i in 0..32 { key32[i] = (i as u8).wrapping_mul(7).wrapping_add(1); }
+        for (i, b) in key32.iter_mut().enumerate() { *b = (i as u8).wrapping_mul(7).wrapping_add(1); }
         let (aes_key, iv) = derive_file_key(&key32).unwrap();
         let plaintext = b"the decrypted mega file body, multiple blocks long here!!".to_vec();
         let mut ciphertext = plaintext.clone();
         ctr_xor(&aes_key, &iv, &mut ciphertext);
         // attrs: "MEGA" + json, zero-padded to 16; CBC-encrypt with aes_key
         let mut attr = b"MEGA{\"n\":\"secret.txt\"}".to_vec();
-        while attr.len() % 16 != 0 { attr.push(0); }
+        while !attr.len().is_multiple_of(16) { attr.push(0); }
         let at_ct = {
             let cipher = Aes128::new(&Array::from(aes_key));
             let mut out = Vec::new();
@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn derive_file_key_xors_halves() {
         let mut k = [0u8; 32];
-        for i in 0..32 { k[i] = i as u8; }
+        for (i, b) in k.iter_mut().enumerate() { *b = i as u8; }
         let (aes_key, iv) = derive_file_key(&k).unwrap();
         for b in 0..16 { assert_eq!(aes_key[b], k[b] ^ k[b + 16]); }
         assert_eq!(&iv[0..8], &k[16..24]);

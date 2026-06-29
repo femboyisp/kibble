@@ -160,7 +160,7 @@ mod tests {
         let entry = classify(&doc("twitter", false, "lol meme"), &tax, &overrides);
         assert_eq!(entry.role, "style");
         assert_eq!(entry.lora_bucket, "style");
-        assert_eq!(entry.rag, true);
+        assert!(entry.rag);
     }
 
     #[test]

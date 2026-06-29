@@ -79,9 +79,9 @@ mod tests {
         assert_eq!(docs.len(), 2); // manifest.json excluded
         let tw = docs.iter().find(|d| d.source == "twitter").unwrap();
         assert_eq!(tw.doc_id, "twitter:tweet_111");
-        assert_eq!(tw.is_reference, false);
+        assert!(!tw.is_reference);
         let tf = docs.iter().find(|d| d.source == "textfile").unwrap();
-        assert_eq!(tf.is_reference, true);
+        assert!(tf.is_reference);
         assert_eq!(tf.title, "phrack_1");
     }
 }
