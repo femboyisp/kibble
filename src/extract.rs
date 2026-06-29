@@ -168,10 +168,7 @@ pub async fn extract_one(
         ArtifactKind::Text => std::fs::read_to_string(path).unwrap_or_default(),
         ArtifactKind::Pdf => extract_pdf(client, cfg, path).await?,
         ArtifactKind::Video => extract_video(client, cfg, path).await?,
-        ArtifactKind::Office => {
-            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
-                format!("Office extraction is not available yet: {}", path.display())));
-        }
+        ArtifactKind::Office => extract_office(cfg, path)?,
     };
     Ok(ExtractedDoc { text, kind })
 }
@@ -330,6 +327,23 @@ pub async fn extract_video(
     let text = transcribe_audio(client, &cfg.transcribe, &audio).await;
     let _ = std::fs::remove_dir_all(&tmp);
     text
+}
+
+pub fn extract_office(
+    cfg: &crate::config::ExtractConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    if cfg.office.cli.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+            format!("no office backend for {}", path.display())));
+    }
+    // <cli> <file> -t plain  → plain text on stdout (pandoc convention)
+    let out = std::process::Command::new(&cfg.office.cli)
+        .arg(path).arg("-t").arg("plain").output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!("office convert failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -578,6 +592,23 @@ startxref\n404\n\
         let client = crate::net::build_client(None).unwrap();
         let text = extract_video(&client, &cfg, &vid).await.unwrap();
         assert!(text.contains("VIDEO TRANSCRIPT"), "expected transcription of extracted audio, got: {text}");
+    }
+
+    #[test]
+    fn extract_office_converts_to_text() {
+        let dir = std::env::temp_dir().join(format!("kirby_off_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("report.docx"); std::fs::write(&doc, b"fake docx bytes").unwrap();
+        // stub office converter: echo plain text (ignores args)
+        let pd = dir.join("stub_pandoc.sh");
+        std::fs::write(&pd, "#!/bin/sh\necho 'OFFICE PLAIN TEXT'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&pd).status().unwrap();
+        let cfg = crate::config::ExtractConfig {
+            office: crate::config::OfficeConfig { cli: pd.to_string_lossy().into_owned() },
+            ..Default::default()
+        };
+        let text = extract_office(&cfg, &doc).unwrap();
+        assert!(text.contains("OFFICE PLAIN TEXT"), "expected converted office text, got: {text}");
     }
 
     #[test]
