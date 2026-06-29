@@ -1,4 +1,5 @@
 use std::path::Path;
+use base64::Engine as _;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum ArtifactKind {
@@ -33,9 +34,113 @@ pub fn detect_artifact(path: &Path) -> ArtifactKind {
     }
 }
 
+fn mime_for(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "tiff" | "tif" => "image/tiff",
+        _ => "image/png",
+    }
+}
+
+async fn ocr_endpoint(
+    client: &reqwest::Client,
+    ocr: &crate::config::OcrConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let data_url = format!("data:{};base64,{b64}", mime_for(path));
+    let body = serde_json::json!({
+        "model": ocr.model,
+        "messages": [{ "role": "user", "content": [
+            { "type": "text", "text": "Transcribe all text in this image verbatim. Output only the text." },
+            { "type": "image_url", "image_url": { "url": data_url } }
+        ]}],
+    }).to_string();
+    let key = std::env::var("OCR_API_KEY").or_else(|_| std::env::var("OPENAI_API_KEY")).unwrap_or_default();
+    let mut req = client.post(format!("{}/chat/completions", ocr.base_url))
+        .header("content-type", "application/json");
+    if !key.is_empty() { req = req.header("authorization", format!("Bearer {key}")); }
+    let text = req.body(body).send().await.and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("ocr endpoint failed: {e}")))?
+        .text().await.map_err(|e| std::io::Error::other(format!("ocr read failed: {e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(v.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content")).and_then(|c| c.as_str()).unwrap_or("").to_string())
+}
+
+fn ocr_cli(cli: &str, path: &Path) -> std::io::Result<String> {
+    // Convention: `<cli> <image> stdout` prints recognized text to stdout (tesseract-style).
+    let out = std::process::Command::new(cli).arg(path).arg("stdout").output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!("ocr cli failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub async fn ocr_image(
+    client: &reqwest::Client,
+    ocr: &crate::config::OcrConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    if !ocr.base_url.is_empty() {
+        match ocr_endpoint(client, ocr, path).await {
+            Ok(t) => return Ok(t),
+            Err(e) => { if ocr.cli.is_empty() { return Err(e); } eprintln!("kirby: ocr endpoint failed, trying cli: {e}"); }
+        }
+    }
+    if !ocr.cli.is_empty() {
+        return ocr_cli(&ocr.cli, path);
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("no OCR backend configured for {}", path.display())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ocr_via_endpoint() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 4096]; let _ = s.read(&mut b);
+                let body = r#"{"choices":[{"message":{"content":"OCR ENDPOINT TEXT"}}]}"#;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()); let _ = s.write_all(body.as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("kirby_ocr_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("x.png"); std::fs::write(&img, b"\x89PNG fake bytes").unwrap();
+        let ocr = crate::config::OcrConfig { base_url: format!("http://127.0.0.1:{port}/v1"), model: "m".into(), cli: String::new() };
+        let client = crate::net::build_client(None).unwrap();
+        let text = ocr_image(&client, &ocr, &img).await.unwrap();
+        assert_eq!(text, "OCR ENDPOINT TEXT");
+    }
+
+    #[tokio::test]
+    async fn ocr_via_cli_fallback() {
+        let dir = std::env::temp_dir().join(format!("kirby_ocrcli_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("y.png"); std::fs::write(&img, b"bytes").unwrap();
+        // a stub "ocr" binary that echoes canned text (ignores args)
+        let stub = dir.join("stub_ocr.sh");
+        std::fs::write(&stub, "#!/bin/sh\necho 'STUB OCR OUT'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
+        // no base_url → CLI path
+        let ocr = crate::config::OcrConfig { base_url: String::new(), model: String::new(), cli: stub.to_string_lossy().into_owned() };
+        let client = crate::net::build_client(None).unwrap();
+        let text = ocr_image(&client, &ocr, &img).await.unwrap();
+        assert!(text.contains("STUB OCR OUT"));
+    }
 
     #[test]
     fn detects_kinds_by_extension() {
