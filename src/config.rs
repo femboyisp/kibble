@@ -35,14 +35,20 @@ pub struct NetworkConfig {
 }
 
 fn default_true() -> bool { true }
+fn default_min_answer_chars() -> usize { 20 }
 
 #[derive(Debug, Deserialize)]
 pub struct CurateConfig {
     #[serde(default = "default_true")] pub dedup: bool,
     #[serde(default = "default_true")] pub leakage_safe_split: bool,
+    #[serde(default = "default_true")] pub drop_malformed: bool,
+    #[serde(default = "default_true")] pub drop_degenerate: bool,
+    #[serde(default = "default_min_answer_chars")] pub min_answer_chars: usize,
 }
 impl Default for CurateConfig {
-    fn default() -> Self { CurateConfig { dedup: true, leakage_safe_split: true } }
+    fn default() -> Self {
+        CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20 }
+    }
 }
 
 fn default_pack_name() -> String { "bundle".to_string() }
@@ -592,6 +598,18 @@ mod tests {
         let cfg: KirbyConfig = toml::from_str("[curate]\nleakage_safe_split = false\n").unwrap();
         assert!(cfg.curate.dedup); // unspecified keeps default
         assert!(!cfg.curate.leakage_safe_split);
+    }
+
+    #[test]
+    fn curate_filter_defaults() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert!(def.curate.drop_malformed);
+        assert!(def.curate.drop_degenerate);
+        assert_eq!(def.curate.min_answer_chars, 20);
+        let cfg: KirbyConfig = toml::from_str("[curate]\ndrop_degenerate = false\nmin_answer_chars = 5\n").unwrap();
+        assert!(cfg.curate.drop_malformed);     // default kept
+        assert!(!cfg.curate.drop_degenerate);
+        assert_eq!(cfg.curate.min_answer_chars, 5);
     }
 
     #[test]
