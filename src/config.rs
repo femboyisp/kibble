@@ -108,6 +108,63 @@ pub struct EvalConfig {
     pub judge: JudgeConfig,
 }
 
+fn default_extract_out() -> String { "data/extracted".to_string() }
+fn default_extract_max_bytes() -> u64 { 524_288_000 }
+
+#[derive(Debug, Deserialize, Default)]
+pub struct OcrConfig {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub cli: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct TranscribeConfig {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub cli: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[allow(dead_code)]
+pub struct ExtractWebConfig {
+    #[serde(default)]
+    pub base_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+pub struct ExtractConfig {
+    #[serde(default = "default_extract_out")]
+    pub out: String,
+    #[serde(default = "default_extract_max_bytes")]
+    pub max_bytes: u64,
+    #[serde(default)]
+    pub ocr: OcrConfig,
+    #[serde(default)]
+    pub transcribe: TranscribeConfig,
+    #[serde(default)]
+    pub web: ExtractWebConfig,
+}
+
+impl Default for ExtractConfig {
+    fn default() -> Self {
+        ExtractConfig {
+            out: default_extract_out(),
+            max_bytes: default_extract_max_bytes(),
+            ocr: OcrConfig::default(),
+            transcribe: TranscribeConfig::default(),
+            web: ExtractWebConfig::default(),
+        }
+    }
+}
+
 fn default_ingest_root() -> String { "data/ingest".to_string() }
 fn default_max_bytes() -> u64 { 1_073_741_824 }
 
@@ -174,6 +231,8 @@ pub struct KirbyConfig {
     pub fetch: FetchConfig,
     #[serde(default)]
     pub serve: ServeConfig,
+    #[serde(default)]
+    pub extract: ExtractConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -400,6 +459,22 @@ mod tests {
         let cfg: KirbyConfig = toml::from_str("[serve]\nbind = \"0.0.0.0:9000\"\nallow_hosts = [\"127.0.0.1\"]\n").unwrap();
         assert_eq!(cfg.serve.bind, "0.0.0.0:9000");
         assert_eq!(cfg.serve.allow_hosts, vec!["127.0.0.1".to_string()]);
+    }
+
+    #[test]
+    fn extract_defaults_and_override() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.extract.out, "data/extracted");
+        assert_eq!(def.extract.max_bytes, 524_288_000);
+        assert_eq!(def.extract.ocr.cli, "");
+
+        let cfg: KirbyConfig = toml::from_str(
+            "[extract]\nout = \"ex\"\n\n[extract.ocr]\nbase_url = \"http://o\"\nmodel = \"m\"\ncli = \"tesseract\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.extract.out, "ex");
+        assert_eq!(cfg.extract.ocr.base_url, "http://o");
+        assert_eq!(cfg.extract.ocr.cli, "tesseract");
     }
 
     #[test]

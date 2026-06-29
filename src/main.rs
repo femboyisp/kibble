@@ -17,6 +17,7 @@ mod ingest;
 mod text;
 mod pack;
 mod fetch;
+mod extract;
 
 #[derive(Parser)]
 #[command(name = "kirby", about = "Style-tuning data toolkit")]
@@ -50,6 +51,17 @@ enum Command {
         /// Optional bundle name (default: a slug of the URL).
         #[arg(long)]
         name: Option<String>,
+    },
+    /// Extract text from artifacts (image OCR, audio transcription, html/text) into data/extracted/.
+    Extract {
+        /// File or directory of artifacts to extract.
+        path: String,
+        /// Output dir override (default: [extract].out).
+        #[arg(long)]
+        out: Option<String>,
+        /// Skip artifacts whose type isn't supported yet instead of erroring.
+        #[arg(long)]
+        skip_unsupported: bool,
     },
 }
 
@@ -96,6 +108,12 @@ async fn main() {
             fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref())
                 .await
                 .expect("fetch");
+        }
+        Command::Extract { path, out, skip_unsupported } => {
+            let n = extract::run_extract(std::path::Path::new("."), std::path::Path::new(&path), out.as_deref(), skip_unsupported)
+                .await
+                .expect("extract");
+            println!("Extracted {n} artifact(s) -> data/extracted (or --out)");
         }
         Command::Ingest { source } => {
             use std::path::Path;
