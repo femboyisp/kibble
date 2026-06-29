@@ -20,7 +20,10 @@ pub struct Registry {
 pub fn load_registry(root: &Path) -> Registry {
     let p = root.join("registry.json");
     match std::fs::read_to_string(&p) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+            eprintln!("kirby caps: ignoring unreadable registry.json ({e})");
+            Registry::default()
+        }),
         Err(_) => Registry::default(),
     }
 }
@@ -84,15 +87,17 @@ pub struct DetectedSkill {
 }
 
 fn walk_skill_md(dir: &Path, out: &mut Vec<PathBuf>) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                walk_skill_md(&p, out);
-            } else if p.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
-                out.push(p);
-            }
-        }
+    let entries: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd.flatten().map(|e| e.path()).collect(),
+        Err(_) => return,
+    };
+    // a SKILL.md here marks THIS dir as a skill; do not descend further (skills don't nest)
+    if entries.iter().any(|p| p.file_name().and_then(|n| n.to_str()) == Some("SKILL.md")) {
+        out.push(dir.join("SKILL.md"));
+        return;
+    }
+    for p in entries {
+        if p.is_dir() { walk_skill_md(&p, out); }
     }
 }
 
@@ -128,25 +133,21 @@ pub fn caps_root(cfg: &crate::config::CapsConfig, project_root: Option<&Path>) -
     }
 }
 
-/// Recursively copy `from` → `to`, skipping symlinks whose target escapes `from`. Enforces a
-/// cumulative byte cap. Returns bytes copied.
-fn copy_tree(from: &Path, to: &Path, root_real: &Path, budget: &mut u64) -> std::io::Result<()> {
+/// Recursively copy `from` → `to`, skipping ALL symlinks (never followed — avoids escapes and
+/// recursion cycles). Enforces a cumulative byte cap. Returns Ok on success.
+fn copy_tree(from: &Path, to: &Path, budget: &mut u64) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let path = entry.path();
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
-            // skip symlinks whose canonical target escapes the source root
-            match std::fs::canonicalize(&path) {
-                Ok(real) if real.starts_with(root_real) => {} // in-tree → fall through as file/dir
-                _ => { eprintln!("kirby caps: skipping symlink {}", path.display()); continue; }
-            }
+            eprintln!("kirby caps: skipping symlink {}", path.display());
+            continue;
         }
-        let name = entry.file_name();
-        let dest = to.join(&name);
-        if path.is_dir() {
-            copy_tree(&path, &dest, root_real, budget)?;
+        let dest = to.join(entry.file_name());
+        if meta.file_type().is_dir() {
+            copy_tree(&path, &dest, budget)?;
         } else {
             let len = meta.len();
             if len > *budget {
@@ -211,9 +212,8 @@ pub fn install(
             }
             std::fs::remove_dir_all(&dest)?;
         }
-        let src_real = std::fs::canonicalize(&det.dir)?;
         let mut budget = max_bytes;
-        copy_tree(&det.dir, &dest, &src_real, &mut budget)?;
+        copy_tree(&det.dir, &dest, &mut budget)?;
         let sha = sha256_dir(&dest);
         let rel = format!("skills/{}", det.name);
         reg.skills.retain(|s| s.name != det.name);
@@ -353,20 +353,28 @@ mod tests {
     }
 
     #[test]
-    fn detect_skills_finds_top_and_nested() {
-        let src = std::env::temp_dir().join(format!("kirby_det_{}", std::process::id()));
+    fn detect_skills_collection_no_root() {
+        let src = std::env::temp_dir().join(format!("kirby_detc_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&src);
-        // top-level skill
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("SKILL.md"), "---\nname: top\ndescription: T\n---\n").unwrap();
-        // nested skills/ dir with two
         std::fs::create_dir_all(src.join("skills/alpha")).unwrap();
         std::fs::write(src.join("skills/alpha/SKILL.md"), "---\nname: alpha\ndescription: A\n---\n").unwrap();
         std::fs::create_dir_all(src.join("skills/beta")).unwrap();
         std::fs::write(src.join("skills/beta/SKILL.md"), "---\ndescription: no name\n---\n").unwrap(); // name from dir
         let mut got: Vec<String> = detect_skills(&src).into_iter().map(|s| s.name).collect();
         got.sort();
-        assert_eq!(got, vec!["alpha", "beta", "top"]);
+        assert_eq!(got, vec!["alpha", "beta"]);
+    }
+
+    #[test]
+    fn detect_skills_prunes_nested_under_root_skill() {
+        // a root SKILL.md means the whole repo is ONE skill; nested skills are NOT separately detected
+        let src = std::env::temp_dir().join(format!("kirby_detp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&src);
+        std::fs::create_dir_all(src.join("skills/inner")).unwrap();
+        std::fs::write(src.join("SKILL.md"), "---\nname: top\ndescription: T\n---\n").unwrap();
+        std::fs::write(src.join("skills/inner/SKILL.md"), "---\nname: inner\ndescription: I\n---\n").unwrap();
+        let got: Vec<String> = detect_skills(&src).into_iter().map(|s| s.name).collect();
+        assert_eq!(got, vec!["top"]); // pruned: only the root skill
     }
 
     #[test]
@@ -422,5 +430,22 @@ mod tests {
         // missing file → empty
         let empty = load_registry(&root.join("nope"));
         assert!(empty.skills.is_empty());
+    }
+
+    #[test]
+    fn install_skips_symlinks_no_recursion() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("kirby_sym_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src"); let root = base.join("root");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("SKILL.md"), "---\nname: s\ndescription: D\n---\n").unwrap();
+        symlink(&src, src.join("loop")).unwrap();        // self-referential dir symlink
+        symlink("/etc/passwd", src.join("escape")).unwrap();
+        let names = install(&root, &src, "src", false, 1_000_000).unwrap(); // must NOT hang
+        assert_eq!(names, vec!["s"]);
+        assert!(root.join("skills/s/SKILL.md").is_file());
+        assert!(!root.join("skills/s/loop").exists());   // symlink skipped
+        assert!(!root.join("skills/s/escape").exists());
     }
 }
