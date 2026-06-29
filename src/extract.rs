@@ -203,7 +203,13 @@ pub async fn run_extract(
     for path in inputs {
         match extract_one(&client, &cfg.extract, &path).await {
             Ok(doc) => {
+                // For a single-file input, strip_prefix(input) yields "" — fall back to the filename.
                 let rel = path.strip_prefix(input).unwrap_or(&path);
+                let rel = if rel.as_os_str().is_empty() {
+                    std::path::Path::new(path.file_name().unwrap_or(path.as_os_str()))
+                } else {
+                    rel
+                };
                 let dest = out_root.join(format!("{}.txt", rel.to_string_lossy()));
                 if let Some(p) = dest.parent() { std::fs::create_dir_all(p)?; }
                 std::fs::write(&dest, doc.text)?;
@@ -348,6 +354,19 @@ mod tests {
         assert_eq!(n, 2);
         assert_eq!(std::fs::read_to_string(root.join("data/extracted/pic.png.txt")).unwrap(), "IMG TEXT");
         assert_eq!(std::fs::read_to_string(root.join("data/extracted/note.md.txt")).unwrap(), "plain note text");
+    }
+
+    #[tokio::test]
+    async fn run_extract_single_file_uses_filename() {
+        // a single-file input must stage at <out>/<filename>.txt, not <out>/.txt
+        let root = std::env::temp_dir().join(format!("kirby_extsingle_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("solo.md"), "just one file").unwrap();
+        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        let n = run_extract(&root, &root.join("solo.md"), None, false).await.unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(std::fs::read_to_string(root.join("data/extracted/solo.md.txt")).unwrap(), "just one file");
     }
 
     #[test]
