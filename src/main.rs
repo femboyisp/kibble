@@ -19,6 +19,7 @@ mod text;
 mod pack;
 mod fetch;
 mod extract;
+mod minhash;
 
 #[derive(Parser)]
 #[command(
