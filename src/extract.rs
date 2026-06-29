@@ -167,9 +167,10 @@ pub async fn extract_one(
         }
         ArtifactKind::Text => std::fs::read_to_string(path).unwrap_or_default(),
         ArtifactKind::Pdf => extract_pdf(client, cfg, path).await?,
-        ArtifactKind::Video | ArtifactKind::Office => {
+        ArtifactKind::Video => extract_video(client, cfg, path).await?,
+        ArtifactKind::Office => {
             return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
-                format!("{:?} extraction is not available yet (phase 3.3): {}", kind, path.display())));
+                format!("Office extraction is not available yet: {}", path.display())));
         }
     };
     Ok(ExtractedDoc { text, kind })
@@ -299,6 +300,36 @@ fn pdf_text_layer(path: &Path) -> Option<String> {
         Ok(t) if !t.trim().is_empty() => Some(t),
         _ => None,
     }
+}
+
+pub async fn extract_video(
+    client: &reqwest::Client,
+    cfg: &crate::config::ExtractConfig,
+    path: &Path,
+) -> std::io::Result<String> {
+    if cfg.video.cli.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+            format!("no video backend for {}", path.display())));
+    }
+    let tmp = std::env::temp_dir().join(format!("kirby_vid_{}_{}", std::process::id(),
+        path.file_stem().and_then(|s| s.to_str()).unwrap_or("clip")));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    let audio = tmp.join("audio.wav");
+    // <cli> -y -i <video> -vn <audio.wav>  (strip video, write audio; output path last)
+    let out = std::process::Command::new(&cfg.video.cli)
+        .arg("-y").arg("-i").arg(path).arg("-vn").arg(&audio).output()?;
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(std::io::Error::other(format!("video audio-extract failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    if !audio.is_file() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(std::io::Error::other(format!("no audio extracted from {}", path.display())));
+    }
+    let text = transcribe_audio(client, &cfg.transcribe, &audio).await;
+    let _ = std::fs::remove_dir_all(&tmp);
+    text
 }
 
 #[cfg(test)]
@@ -523,6 +554,30 @@ startxref\n404\n\
         };
         let client = crate::net::build_client(None).unwrap();
         assert!(extract_pdf(&client, &cfg, &pdf).await.is_err(), "all-pages-fail must error, not return empty");
+    }
+
+    #[tokio::test]
+    async fn extract_video_pulls_audio_and_transcribes() {
+        let dir = std::env::temp_dir().join(format!("kirby_vid_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let vid = dir.join("clip.mp4"); std::fs::write(&vid, b"fake video bytes").unwrap();
+        // stub ffmpeg: write a fake audio file at the LAST arg (the output path)
+        let ff = dir.join("stub_ffmpeg.sh");
+        std::fs::write(&ff, "#!/bin/sh\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\nprintf 'fakewav' > \"$last\"\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&ff).status().unwrap();
+        // stub transcribe cli: echo canned transcript
+        let tr = dir.join("stub_tr.sh");
+        std::fs::write(&tr, "#!/bin/sh\necho 'VIDEO TRANSCRIPT'\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&tr).status().unwrap();
+
+        let cfg = crate::config::ExtractConfig {
+            video: crate::config::VideoConfig { cli: ff.to_string_lossy().into_owned() },
+            transcribe: crate::config::TranscribeConfig { base_url: String::new(), model: String::new(), cli: tr.to_string_lossy().into_owned() },
+            ..Default::default()
+        };
+        let client = crate::net::build_client(None).unwrap();
+        let text = extract_video(&client, &cfg, &vid).await.unwrap();
+        assert!(text.contains("VIDEO TRANSCRIPT"), "expected transcription of extracted audio, got: {text}");
     }
 
     #[test]
