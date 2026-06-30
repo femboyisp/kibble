@@ -135,6 +135,44 @@ pub fn near_dup_drop_indices(keys: &[String], threshold: f64, shingle_size: usiz
     drop
 }
 
+pub fn near_match_count(base: &[String], query: &[String], threshold: f64, shingle_size: usize) -> usize {
+    let k = shingle_size.max(1);
+    let base_sigs: Vec<Option<[u64; N_PERM]>> = base.iter().map(|s| signature(&shingles(s, k))).collect();
+
+    // LSH-index base by band buckets.
+    let mut buckets: HashMap<(usize, [u64; ROWS_PER_BAND]), Vec<usize>> = HashMap::new();
+    for (idx, sig) in base_sigs.iter().enumerate() {
+        let Some(sig) = sig else { continue };
+        for band in 0..BANDS {
+            let mut bkey = [0u64; ROWS_PER_BAND];
+            bkey.copy_from_slice(&sig[band * ROWS_PER_BAND..(band + 1) * ROWS_PER_BAND]);
+            buckets.entry((band, bkey)).or_default().push(idx);
+        }
+    }
+
+    let mut count = 0usize;
+    for q in query {
+        let Some(qsig) = signature(&shingles(q, k)) else { continue };
+        let mut matched = false;
+        'bands: for band in 0..BANDS {
+            let mut bkey = [0u64; ROWS_PER_BAND];
+            bkey.copy_from_slice(&qsig[band * ROWS_PER_BAND..(band + 1) * ROWS_PER_BAND]);
+            if let Some(cands) = buckets.get(&(band, bkey)) {
+                for &bi in cands {
+                    if let Some(bsig) = &base_sigs[bi] {
+                        if jaccard_est(&qsig, bsig) >= threshold {
+                            matched = true;
+                            break 'bands;
+                        }
+                    }
+                }
+            }
+        }
+        if matched { count += 1; }
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +215,34 @@ mod tests {
     fn empty_keys_never_clustered() {
         let keys = vec![s(""), s(""), s("a real distinct sentence with several words present")];
         assert!(near_dup_drop_indices(&keys, 0.5, 5).is_empty());
+    }
+
+    #[test]
+    fn near_match_count_counts_paraphrase_matches() {
+        let base = vec![
+            s("the quick brown fox jumps over the lazy dog in the meadow at dawn each morning"),
+            s("astronomy galaxies nebulae and the steadily expanding universe across deep cosmic time"),
+        ];
+        let query = vec![
+            s("the quick brown fox jumps over the lazy dog in the meadow at dusk each morning"), // near base[0]
+            s("a totally unrelated note about baking sourdough bread with a long cold ferment"),  // no match
+            s("astronomy galaxies nebulae and the steadily expanding universe across deep cosmic time"), // exact base[1]
+        ];
+        assert_eq!(near_match_count(&base, &query, 0.6, 5), 2);
+    }
+
+    #[test]
+    fn near_match_count_disjoint_is_zero() {
+        let base = vec![s("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu")];
+        let query = vec![s("one two three four five six seven eight nine ten eleven twelve")];
+        assert_eq!(near_match_count(&base, &query, 0.6, 5), 0);
+    }
+
+    #[test]
+    fn near_match_count_ignores_empty() {
+        let base = vec![s("")];
+        let query = vec![s(""), s("a real distinct sentence with several meaningful words present here")];
+        assert_eq!(near_match_count(&base, &query, 0.5, 5), 0);
     }
 
     #[test]
