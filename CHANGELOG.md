@@ -20,6 +20,7 @@ the project is pre-1.0 and unversioned.
   post-`clean_text` content `eval` reads), so a filtered build clears eval's
   `malformed_rate`/`degenerate_rate`/`short_rate` by construction (verified: real build → all 0).
 - Fixed `eval`'s balance metric to read `stats.json`'s object-shaped `sources` (was silently null).
+- **Eval near-dup metrics** (opt-in `[eval].near_dup`): MinHash `near_duplicate_rate` + `near_leakage_rate`, gated, so the quality gate certifies fuzzy dedup/leakage (build fixes, eval certifies).
 - **Opt-in fuzzy near-dup** (`[curate].near_dedup`, default off): a deterministic MinHash + LSH +
   union-find pass collapses near-paraphrase/boilerplate answers (char k-grams, threshold 0.85),
   reported as `dropped_near_duplicates`. Conservative on real prose (~0.6% dropped, raises

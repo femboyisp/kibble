@@ -7,7 +7,7 @@
 **A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-173%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-178%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -157,7 +157,9 @@ KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a to
 malformed check, exact+normalized **duplicate** rate, train↔valid/test **leakage**, length
 distribution, source **balance** (from `stats.json`), **degenerate** rows, and answer **diversity**
 (distinct-2). It writes `report.{json,md}` with a 0–100 score and per-metric thresholds; **overall
-PASS iff every gated metric passes**.
+PASS iff every gated metric passes**. An **opt-in** near-dup pass (`[eval].near_dup`) adds
+`near_duplicate_rate` + `near_leakage_rate` (MinHash) so the gate also certifies fuzzy/paraphrase
+duplication and leakage.
 
 ```bash
 kirby eval            # report only
