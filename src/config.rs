@@ -102,6 +102,10 @@ fn d_max_degen() -> f64 { 0.01 }
 fn d_max_source_share() -> f64 { 0.60 }
 fn d_min_distinct2() -> f64 { 0.30 }
 fn d_short_char_min() -> usize { 20 }
+fn d_max_near_dup() -> f64 { 0.02 }
+fn d_max_near_leak() -> f64 { 0.0 }
+fn d_near_threshold() -> f64 { 0.85 }
+fn d_near_shingle() -> usize { 5 }
 
 #[derive(Debug, Deserialize)]
 pub struct EvalThresholds {
@@ -114,6 +118,10 @@ pub struct EvalThresholds {
     #[serde(default = "d_max_source_share")] pub max_source_share: f64,
     #[serde(default = "d_min_distinct2")] pub min_distinct2: f64,
     #[serde(default = "d_short_char_min")] pub short_char_min: usize,
+    #[serde(default = "d_max_near_dup")] pub max_near_duplicate_rate: f64,
+    #[serde(default = "d_max_near_leak")] pub max_near_leakage_rate: f64,
+    #[serde(default = "d_near_threshold")] pub near_dup_threshold: f64,
+    #[serde(default = "d_near_shingle")] pub near_shingle_size: usize,
 }
 impl Default for EvalThresholds {
     fn default() -> Self {
@@ -121,6 +129,8 @@ impl Default for EvalThresholds {
             min_rows: d_min_rows(), max_malformed_rate: d_max_malformed(), max_duplicate_rate: d_max_dup(),
             max_leakage_rate: d_max_leak(), max_short_rate: d_max_short(), max_degenerate_rate: d_max_degen(),
             max_source_share: d_max_source_share(), min_distinct2: d_min_distinct2(), short_char_min: d_short_char_min(),
+            max_near_duplicate_rate: d_max_near_dup(), max_near_leakage_rate: d_max_near_leak(),
+            near_dup_threshold: d_near_threshold(), near_shingle_size: d_near_shingle(),
         }
     }
 }
@@ -131,10 +141,11 @@ pub struct EvalConfig {
     #[serde(default = "default_eval_out")] pub out: String,
     #[serde(default = "default_eval_method")] pub method: String,
     #[serde(default)] pub thresholds: EvalThresholds,
+    #[serde(default)] pub near_dup: bool,
 }
 impl Default for EvalConfig {
     fn default() -> Self {
-        EvalConfig { dataset_dir: None, out: default_eval_out(), method: default_eval_method(), thresholds: EvalThresholds::default() }
+        EvalConfig { dataset_dir: None, out: default_eval_out(), method: default_eval_method(), thresholds: EvalThresholds::default(), near_dup: false }
     }
 }
 
@@ -627,6 +638,17 @@ mod tests {
         assert!(cfg.curate.near_dedup);
         assert_eq!(cfg.curate.near_dedup_threshold, 0.7);
         assert_eq!(cfg.curate.shingle_size, 5);
+    }
+
+    #[test]
+    fn eval_near_dup_config_defaults() {
+        let def: KirbyConfig = toml::from_str("[eval]\n").unwrap();
+        let e = def.eval.unwrap();
+        assert!(!e.near_dup);
+        assert_eq!(e.thresholds.max_near_duplicate_rate, 0.02);
+        assert_eq!(e.thresholds.max_near_leakage_rate, 0.0);
+        assert_eq!(e.thresholds.near_dup_threshold, 0.85);
+        assert_eq!(e.thresholds.near_shingle_size, 5);
     }
 
     #[test]

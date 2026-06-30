@@ -169,6 +169,8 @@ pub struct QualityReport {
     pub metrics: Vec<MetricStatus>,
     pub quality_score: u32,
     pub overall: bool,
+    pub near_duplicate_rate: Option<f64>,
+    pub near_leakage_rate: Option<f64>,
 }
 
 fn clone_rows(rows: &[Row]) -> Vec<Row> {
@@ -217,6 +219,21 @@ pub fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<QualityRepor
     if let Some(s) = share {
         metrics.push(MetricStatus { name: "max_source_share".into(), value: s, threshold: t.max_source_share, ok: s <= t.max_source_share });
     }
+    let (near_duplicate_rate, near_leakage_rate) = if eval.near_dup {
+        let train_keys: Vec<String> = train.rows.iter().map(|r| norm_key(&r.assistant)).collect();
+        let held_keys: Vec<String> = held.iter().map(|r| norm_key(&r.assistant)).collect();
+        let nd = if train_keys.is_empty() { 0.0 } else {
+            crate::minhash::near_dup_drop_indices(&train_keys, t.near_dup_threshold, t.near_shingle_size).len() as f64 / train_keys.len() as f64
+        };
+        let nl = if held_keys.is_empty() { 0.0 } else {
+            crate::minhash::near_match_count(&train_keys, &held_keys, t.near_dup_threshold, t.near_shingle_size) as f64 / held_keys.len() as f64
+        };
+        metrics.push(MetricStatus { name: "near_duplicate_rate".into(), value: nd, threshold: t.max_near_duplicate_rate, ok: nd <= t.max_near_duplicate_rate });
+        metrics.push(MetricStatus { name: "near_leakage_rate".into(), value: nl, threshold: t.max_near_leakage_rate, ok: nl <= t.max_near_leakage_rate });
+        (Some(nd), Some(nl))
+    } else {
+        (None, None)
+    };
     let ok_count = metrics.iter().filter(|m| m.ok).count();
     let overall = ok_count == metrics.len();
     let quality_score = (100.0 * ok_count as f64 / metrics.len() as f64).round() as u32;
@@ -227,6 +244,7 @@ pub fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<QualityRepor
         leakage_rate: leak, short_rate: ls.short_rate, degenerate_rate: degen, distinct2: div,
         max_source_share: share, length_min: ls.min, length_median: ls.median, length_p90: ls.p90,
         length_max: ls.max, long_count: ls.long_count, metrics, quality_score, overall,
+        near_duplicate_rate, near_leakage_rate,
     };
 
     let out_dir = repo_root.join(&eval.out);
@@ -253,6 +271,9 @@ fn render_md(r: &QualityReport) -> String {
     }
     s.push_str(&format!("\nlength chars: min {} · median {} · p90 {} · max {} · over-{} {}\n",
         r.length_min, r.length_median, r.length_p90, r.length_max, MAX_CHUNK_CHARS, r.long_count));
+    if let (Some(nd), Some(nl)) = (r.near_duplicate_rate, r.near_leakage_rate) {
+        s.push_str(&format!("\nnear-dup: duplicate {nd:.4} · leakage {nl:.4}\n"));
+    }
     s
 }
 
@@ -346,6 +367,32 @@ mod tests {
             r#"{{"messages":[{{"role":"user","content":{}}},{{"role":"assistant","content":{}}}]}}"#,
             serde_json::to_string(u).unwrap(), serde_json::to_string(a).unwrap())).collect::<Vec<_>>().join("\n");
         std::fs::write(dir.join(name), body).unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_eval_near_dup_flags_leakage() {
+        let base = std::env::temp_dir().join(format!("kirby_neval_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ds = base.join("data/datasets/unsloth");
+        std::fs::create_dir_all(&ds).unwrap();
+        // 50 distinct long train rows + one extra train row that a valid row paraphrases
+        let mut train: Vec<(String,String)> = (0..50).map(|i| (format!("q{i}"), format!("distinct training answer number {i} alpha beta gamma delta epsilon zeta eta theta iota number {i}"))).collect();
+        train.push(("qx".into(), "the quick brown fox jumps over the lazy dog in the meadow at dawn each and every morning".into()));
+        let tr: Vec<(&str,&str)> = train.iter().map(|(u,a)| (u.as_str(), a.as_str())).collect();
+        write_split(&ds, "train.jsonl", &tr);
+        write_split(&ds, "valid.jsonl", &[("qy","the quick brown fox jumps over the lazy dog in the meadow at dusk each and every morning")]); // near-paraphrase of qx
+        write_split(&ds, "test.jsonl", &[]);
+        std::fs::write(base.join("kirby.toml"),
+            "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n[eval]\nnear_dup=true\n[eval.thresholds]\nnear_dup_threshold=0.6\n").unwrap();
+
+        let rep = run_eval(&base, false).unwrap();
+        assert!(rep.near_leakage_rate.unwrap() > 0.0, "valid paraphrase should near-leak");
+        assert!(!rep.overall, "near-leakage (max 0.0) should FAIL");
+
+        // near_dup off → fields absent, and this dataset (exact-clean) PASSes near-dup-wise
+        std::fs::write(base.join("kirby.toml"), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
+        let rep2 = run_eval(&base, false).unwrap();
+        assert!(rep2.near_leakage_rate.is_none());
     }
 
     #[test]
