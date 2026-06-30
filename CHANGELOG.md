@@ -25,8 +25,9 @@ the project is pre-1.0 and unversioned.
   union-find pass collapses near-paraphrase/boilerplate answers (char k-grams, threshold 0.85),
   reported as `dropped_near_duplicates`. Conservative on real prose (~0.6% dropped, raises
   `distinct2`); no new deps.
-- Next (deferred): source rebalancing; an `eval` near-dup metric + `eval` perf; DPO/pretraining
-  formats.
+- `eval` `distinct2` perf: hashes bigrams to u64 instead of storing String pairs — full 53k-row
+  eval went from timing out (>180s) to ~45s.
+- Next (deferred): source rebalancing; DPO/pretraining formats; the MCP/harness track.
 
 ## Repositioning — mass knowledge & data
 
