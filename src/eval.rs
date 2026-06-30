@@ -106,13 +106,19 @@ pub fn degenerate_rate(rows: &[Row], short_char_min: usize) -> f64 {
 }
 
 pub fn distinct2(rows: &[Row]) -> f64 {
+    use std::hash::{Hash, Hasher};
     let mut total = 0usize;
-    let mut seen: HashSet<(String, String)> = HashSet::new();
+    // Hash each bigram to a u64 instead of storing (String, String) pairs — keeps memory/time
+    // bounded on large corpora. DefaultHasher has fixed keys, so this is deterministic.
+    let mut seen: HashSet<u64> = HashSet::new();
     for r in rows {
-        let words: Vec<String> = r.assistant.split_whitespace().map(|w| w.to_lowercase()).collect();
+        let words: Vec<&str> = r.assistant.split_whitespace().collect();
         for w in words.windows(2) {
             total += 1;
-            seen.insert((w[0].clone(), w[1].clone()));
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            w[0].to_lowercase().hash(&mut h);
+            w[1].to_lowercase().hash(&mut h);
+            seen.insert(h.finish());
         }
     }
     if total == 0 { return 1.0; }
@@ -311,6 +317,16 @@ mod tests {
         let templated = vec![qrow("q","same words over and over"), qrow("q","same words over and over")];
         let varied = vec![qrow("q","alpha beta gamma delta epsilon"), qrow("q","one two three four five")];
         assert!(distinct2(&varied) > distinct2(&templated));
+    }
+
+    #[test]
+    fn distinct2_exact_and_deterministic() {
+        // "a b a b" → bigrams (a,b),(b,a),(a,b): 3 total, 2 distinct → 2/3; stable across runs
+        let rows = vec![qrow("q", "a b a b")];
+        let v = distinct2(&rows);
+        assert!((v - (2.0 / 3.0)).abs() < 1e-9, "got {v}");
+        assert_eq!(distinct2(&rows), v);
+        assert_eq!(distinct2(&[]), 1.0);
     }
 
     #[test]
