@@ -87,6 +87,24 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Compile soul.toml into serving artifacts (generation_config, system_prompt, tools, chat_template, manifest).
+    Soul {
+        #[command(subcommand)]
+        action: SoulAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum SoulAction {
+    /// Build the serving-artifact bundle from a soul.toml.
+    Build {
+        /// Path to the soul.toml (default ./soul.toml).
+        #[arg(long)]
+        soul: Option<String>,
+        /// Output dir (default soul/dist).
+        #[arg(long)]
+        out: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -207,6 +225,14 @@ async fn main() {
             }
             if strict && !r.overall { std::process::exit(1); }
         }
+        Command::Soul { action } => match action {
+            SoulAction::Build { soul, out } => {
+                let soul_path = std::path::PathBuf::from(soul.unwrap_or_else(|| "soul.toml".into()));
+                let out_dir = std::path::PathBuf::from(out.unwrap_or_else(|| "soul/dist".into()));
+                let m = soul::run_soul_build(&soul_path, &out_dir).expect("soul build");
+                println!("Soul '{}' v{} → {} ({} files, sha {})", m.name, m.version, out_dir.display(), m.files.len(), &m.sha256[..12.min(m.sha256.len())]);
+            }
+        },
         Command::Ingest { source } => {
             use std::path::Path;
             match source {

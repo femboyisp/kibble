@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -118,6 +118,57 @@ pub fn bundle_sha256(files: &[(String, Vec<u8>)]) -> String {
     format!("{:x}", h.finalize())
 }
 
+#[derive(Serialize)]
+pub struct SoulManifest {
+    pub name: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub default_prompt: String,
+    pub files: Vec<String>,
+    pub sha256: String,
+}
+
+pub fn run_soul_build(soul_path: &Path, out: &Path) -> std::io::Result<SoulManifest> {
+    let soul = parse_soul(soul_path)?;
+    let ie = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+    let prompt = resolve_default_prompt(&soul).map_err(ie)?;
+    let tools = tools_json(&soul.tools).map_err(ie)?;
+
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("generation_config.json".into(), generation_config_json(&soul.sampling).into_bytes()),
+        ("system_prompt.txt".into(), prompt.clone().into_bytes()),
+        ("tools.json".into(), tools.into_bytes()),
+    ];
+    if let Some(t) = &soul.template {
+        let soul_dir = soul_path.parent().unwrap_or(Path::new("."));
+        let base = std::fs::read_to_string(soul_dir.join(&t.base))?;
+        let rendered = apply_template(&base, &t.marker, &prompt).map_err(ie)?;
+        files.push(("chat_template.jinja".into(), rendered.into_bytes()));
+    }
+
+    let sha = bundle_sha256(&files);
+    let mut names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    names.push("manifest.json".to_string());
+    names.sort();
+
+    let manifest = SoulManifest {
+        name: soul.name.clone(),
+        version: soul.version.clone(),
+        description: soul.description.clone(),
+        default_prompt: prompt,
+        files: names,
+        sha256: sha,
+    };
+
+    std::fs::create_dir_all(out)?;
+    for (name, bytes) in &files {
+        std::fs::write(out.join(name), bytes)?;
+    }
+    std::fs::write(out.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest).map_err(|e| ie(e.to_string()))?)?;
+    Ok(manifest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +261,42 @@ parameters = "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}
         assert_eq!(bundle_sha256(&a), bundle_sha256(&b));       // order-independent
         let c = vec![("a.txt".to_string(), b"X".to_vec()), ("b.txt".to_string(), b"2".to_vec())];
         assert_ne!(bundle_sha256(&a), bundle_sha256(&c));       // content-sensitive
+    }
+
+    #[test]
+    fn run_soul_build_emits_bundle() {
+        let dir = std::env::temp_dir().join(format!("kirby_soulb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("base.jinja"), "{% set soul = \"{{SOUL_DEFAULT_SYSTEM}}\" %}body").unwrap();
+        std::fs::write(dir.join("soul.toml"), r#"
+name = "s"
+version = "0.1.0"
+[persona]
+system_prompt = "You are Kirby.\nBe direct."
+[sampling]
+temperature = 0.6
+[[tool]]
+name = "web_search"
+description = "Search."
+[template]
+base = "base.jinja"
+"#).unwrap();
+        let out = dir.join("dist");
+        let m = run_soul_build(&dir.join("soul.toml"), &out).unwrap();
+        assert_eq!(m.default_prompt, "You are Kirby.\nBe direct.");
+        assert!(!m.sha256.is_empty());
+        for f in ["generation_config.json", "system_prompt.txt", "tools.json", "chat_template.jinja", "manifest.json"] {
+            assert!(out.join(f).is_file(), "missing {f}");
+        }
+        // the multiline prompt was JSON-escaped into the template (newline → \n, no raw newline in the set line)
+        let tmpl = std::fs::read_to_string(out.join("chat_template.jinja")).unwrap();
+        assert!(tmpl.contains("You are Kirby.\\nBe direct."));
+        assert!(!tmpl.contains("{{SOUL_DEFAULT_SYSTEM}}"));
+
+        // no [template] → no chat_template.jinja
+        std::fs::write(dir.join("soul2.toml"), "name=\"s\"\nversion=\"1\"\n[persona]\nsystem_prompt=\"P\"\n").unwrap();
+        let out2 = dir.join("dist2");
+        run_soul_build(&dir.join("soul2.toml"), &out2).unwrap();
+        assert!(!out2.join("chat_template.jinja").exists());
     }
 }
