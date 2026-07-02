@@ -317,6 +317,33 @@ impl Default for PathsConfig {
     }
 }
 
+fn d_crawl_pages() -> usize { 50 }
+fn d_crawl_depth() -> usize { 2 }
+fn d_crawl_delay() -> u64 { 200 }
+fn d_crawl_ua() -> String { "kirby-crawler".to_string() }
+fn d_crawl_bytes() -> u64 { 2_000_000 }
+fn d_crawl_out() -> String { "data/ingest".to_string() }
+
+#[derive(Debug, Deserialize)]
+pub struct CrawlConfig {
+    #[serde(default = "d_crawl_pages")] pub max_pages: usize,
+    #[serde(default = "d_crawl_depth")] pub max_depth: usize,
+    #[serde(default = "default_true")] pub same_host: bool,
+    #[serde(default = "d_crawl_delay")] pub delay_ms: u64,
+    #[serde(default = "default_true")] pub respect_robots: bool,
+    #[serde(default = "d_crawl_ua")] pub user_agent: String,
+    #[serde(default = "d_crawl_bytes")] pub max_bytes: u64,
+    #[serde(default = "d_crawl_out")] pub out: String,
+    #[serde(default)] pub allow_hosts: Vec<String>,
+}
+impl Default for CrawlConfig {
+    fn default() -> Self {
+        CrawlConfig { max_pages: d_crawl_pages(), max_depth: d_crawl_depth(), same_host: true,
+            delay_ms: d_crawl_delay(), respect_robots: true, user_agent: d_crawl_ua(),
+            max_bytes: d_crawl_bytes(), out: d_crawl_out(), allow_hosts: Vec::new() }
+    }
+}
+
 fn default_bench_out() -> String { "bench/report".to_string() }
 fn default_bench_temp() -> f64 { 0.0 }
 fn default_bench_max_tokens() -> usize { 512 }
@@ -391,6 +418,8 @@ pub struct KirbyConfig {
     pub curate: CurateConfig,
     #[serde(default)]
     pub bench: Option<BenchConfig>,
+    #[serde(default)]
+    pub crawl: CrawlConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -739,6 +768,17 @@ threshold = 0.7
         assert!(s.base_url.is_none());
         assert_eq!(b.benchmark[0].scorer.as_deref(), Some("contains"));
         assert_eq!(b.benchmark[0].max_turns, Some(3));
+    }
+
+    #[test]
+    fn crawl_config_defaults() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.crawl.max_pages, 50);
+        assert_eq!(def.crawl.max_depth, 2);
+        assert!(def.crawl.same_host && def.crawl.respect_robots);
+        let cfg: KirbyConfig = toml::from_str("[crawl]\nmax_pages=10\ndelay_ms=0\n").unwrap();
+        assert_eq!(cfg.crawl.max_pages, 10);
+        assert_eq!(cfg.crawl.delay_ms, 0);
     }
 
     #[test]

@@ -1,4 +1,7 @@
 use scraper::{ElementRef, Html, Selector};
+use std::path::Path;
+use serde::Serialize;
+use std::collections::{HashSet, VecDeque};
 
 fn split_url(u: &str) -> Option<(String, String, String)> {
     let (scheme, rest) = u.split_once("://")?;
@@ -176,9 +179,142 @@ pub fn robots_allows(disallowed: &[String], path: &str) -> bool {
     !disallowed.iter().any(|d| path.starts_with(d.as_str()))
 }
 
+#[derive(Serialize)]
+pub struct CrawlStats {
+    pub seed: String,
+    pub pages: usize,
+    pub skipped: usize,
+    pub out_dir: String,
+}
+
+fn page_slug(url: &str) -> String {
+    let path = url.split("://").nth(1).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("/");
+    let mut s = String::new();
+    for ch in path.chars() {
+        if ch.is_ascii_alphanumeric() { s.push(ch.to_ascii_lowercase()); }
+        else if !s.ends_with('-') { s.push('-'); }
+    }
+    let s = s.trim_matches('-').to_string();
+    if s.is_empty() { "index".to_string() } else { s }
+}
+
+fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split('/').next().unwrap_or("");
+    Some(format!("{scheme}://{host}"))
+}
+
+pub async fn run_crawl(
+    repo_root: &Path, seed: &str, depth: Option<usize>, max_pages: Option<usize>,
+    out: Option<String>, all_hosts: bool,
+) -> std::io::Result<CrawlStats> {
+    let cfg = crate::config::load_config(&repo_root.join("kirby.toml")).crawl;
+    let max_depth = depth.unwrap_or(cfg.max_depth);
+    let max_pages = max_pages.unwrap_or(cfg.max_pages);
+    let same_host = cfg.same_host && !all_hosts;
+    let proxy = crate::net::resolve_proxy(None, |k| std::env::var(k).ok());
+    let client = crate::net::build_client(proxy.as_deref())
+        .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+
+    let seed_host = crate::serve::url_host(seed).unwrap_or_default();
+    let disallowed = if cfg.respect_robots {
+        match origin(seed) {
+            Some(o) => match crate::web::fetch_url_capped(&client, &format!("{o}/robots.txt"), 100_000).await {
+                Ok(txt) => parse_robots(&txt, &cfg.user_agent),
+                Err(_) => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    } else { Vec::new() };
+
+    let out_rel = out.unwrap_or(cfg.out.clone());
+    let out_dir = repo_root.join(&out_rel).join(format!("crawl-{}", page_slug(&seed_host)));
+    std::fs::create_dir_all(&out_dir)?;
+
+    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    queue.push_back((seed.to_string(), 0));
+    visited.insert(normalize_url(seed));
+    let (mut pages, mut skipped) = (0usize, 0usize);
+    let mut used_names: HashSet<String> = HashSet::new();
+
+    while let Some((url, d)) = queue.pop_front() {
+        if pages >= max_pages { break; }
+        if crate::serve::url_is_allowed(&url, &cfg.allow_hosts).is_err() { skipped += 1; continue; }
+        let path = url.split("://").nth(1).and_then(|r| r.find('/').map(|i| r[i..].to_string())).unwrap_or_else(|| "/".to_string());
+        if !robots_allows(&disallowed, &path) { skipped += 1; continue; }
+        let html = match crate::web::fetch_url_capped(&client, &url, cfg.max_bytes).await {
+            Ok(h) => h, Err(_) => { skipped += 1; continue; }
+        };
+        let md = html_to_markdown(&html, &url);
+        // unique filename
+        let mut name = page_slug(&url);
+        while !used_names.insert(name.clone()) { name = format!("{name}-{}", used_names.len()); }
+        std::fs::write(out_dir.join(format!("{name}.md")), format!("<!-- url: {url} -->\n\n{md}\n"))?;
+        pages += 1;
+        if d < max_depth {
+            for link in extract_links(&html, &url) {
+                let host_ok = !same_host || crate::serve::url_host(&link).as_deref() == Some(seed_host.as_str());
+                if host_ok && visited.insert(normalize_url(&link)) {
+                    queue.push_back((link, d + 1));
+                }
+            }
+        }
+        if cfg.delay_ms > 0 { tokio::time::sleep(std::time::Duration::from_millis(cfg.delay_ms)).await; }
+    }
+
+    Ok(CrawlStats { seed: seed.to_string(), pages, skipped, out_dir: out_dir.strip_prefix(repo_root).unwrap_or(&out_dir).display().to_string() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Serve a fixed 3-page site (+ robots) keyed by request path, for `hits` requests.
+    fn mock_site(hits: usize) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..hits {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048]; let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.split_whitespace().nth(1).unwrap_or("/");
+                    let body = match path {
+                        "/robots.txt" => "User-agent: *\nDisallow: /private\n".to_string(),
+                        "/" => "<article><h1>Home</h1><a href=\"/a\">A</a> <a href=\"/private/x\">no</a> <a href=\"https://ext.com/y\">ext</a></article>".to_string(),
+                        "/a" => "<article><h1>Page A</h1><a href=\"/b\">B</a></article>".to_string(),
+                        "/b" => "<article><h1>Page B</h1></article>".to_string(),
+                        _ => "<article>other</article>".to_string(),
+                    };
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn run_crawl_bfs_writes_markdown() {
+        let root = std::env::temp_dir().join(format!("kirby_crawl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let base = mock_site(8); // robots + /, /a, /b (+ retries headroom)
+        std::fs::write(root.join("kirby.toml"),
+            "[crawl]\ndelay_ms=0\nallow_hosts=[\"127.0.0.1\"]\nout=\"data/ingest\"\n").unwrap();
+        let stats = run_crawl(&root, &base, Some(3), Some(20), None, false).await.unwrap();
+        // home + /a + /b = 3 pages; /private blocked by robots, ext skipped (same-host)
+        assert_eq!(stats.pages, 3, "got {} pages", stats.pages);
+        let dir = root.join(&stats.out_dir);
+        let md_files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().map(|x| x=="md").unwrap_or(false)).collect();
+        assert_eq!(md_files.len(), 3);
+        // one of them is the home page
+        let any = std::fs::read_to_string(md_files[0].path()).unwrap();
+        assert!(any.contains('#'));
+    }
 
     #[test]
     fn resolve_url_cases() {

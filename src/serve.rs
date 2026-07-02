@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{KirbyConfig, load_config};
 use crate::net::{build_client, resolve_proxy};
 
-fn url_host(url: &str) -> Option<String> {
+pub fn url_host(url: &str) -> Option<String> {
     let after = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let host = after.split(['/', '?', '#']).next().unwrap_or("");
     let host = host.rsplit('@').next().unwrap_or(host);
