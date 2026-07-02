@@ -22,6 +22,7 @@ mod extract;
 mod minhash;
 mod bench;
 mod soul;
+mod mcp;
 
 #[derive(Parser)]
 #[command(
@@ -92,6 +93,8 @@ enum Command {
         #[command(subcommand)]
         action: SoulAction,
     },
+    /// Run an MCP (Model Context Protocol) server over stdio, exposing KIRBY's tools.
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -253,6 +256,9 @@ async fn main() {
                     println!("Wrote {n} textfiles to data/raw/local/textfiles");
                 }
             }
+        }
+        Command::Mcp => {
+            mcp::run_mcp(std::path::Path::new(".")).await.expect("mcp");
         }
     }
 }

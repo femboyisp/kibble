@@ -47,6 +47,7 @@ kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
 kirby soul build            # compile soul.toml → serving artifacts (chat template, gen config, tools, manifest)
+kirby mcp                   # stdio MCP server — expose build/eval/bench/soul/caps as tools for an agent/harness
 ```
 
 The full loop: **fetch/ingest → build → pack → train (Kaggle/Unsloth) → eval.**
@@ -66,6 +67,7 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | `caps` | ✨ **Copy Ability** | inhale a repo's **skills** and keep them in your registry |
 | `bench` | 🥊 **Fight** | benchmark a served model (quality + speed) against your suite; gate CI |
 | `soul` | 👻 **Soul** | compile `soul.toml` → serving artifacts (system prompt, sampling, tools, chat template) |
+| `mcp` | 🌐 **Warp** | expose the whole toolkit as MCP tools an agent/harness can drive (stdio JSON-RPC) |
 
 ## Capabilities (`kirby caps`)
 
