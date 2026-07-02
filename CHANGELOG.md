@@ -13,6 +13,15 @@ the project is pre-1.0 and unversioned.
   → JSON-escaped prompt), and `manifest.json` (sha256 — the registry seed). Pure/deterministic, no new
   deps; ships `soul.example.toml` + `docs/SOUL.md`. Automates/versions the hand-assembled serving bundle.
 
+## Web crawler — `kirby crawl`
+
+- **`kirby crawl <url> [--depth][--max-pages][--out][--all-hosts]`** — a Firecrawl-style discovery
+  layer: BFS-crawls a site (same-host default, depth/page limits, `robots.txt` honored, politeness
+  delay, per-page byte cap, SSRF-guarded, real `User-Agent` sent) and writes each page as **markdown**
+  into `data/ingest/crawl-<host>/` for `build`. `[crawl]` config; `docs/CRAWL.md`.
+- Static HTML only (no JS rendering — follow-up). Reuses `web`/`serve`-guard/`scraper`; no new deps.
+  Verified against live sites.
+
 ## MCP server — `kirby mcp`
 
 - **`kirby mcp`** runs a stdio JSON-RPC 2.0 server (hand-rolled, no MCP SDK dep) exposing the full

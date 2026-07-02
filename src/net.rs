@@ -27,6 +27,16 @@ pub fn build_client(proxy: Option<&str>) -> reqwest::Result<reqwest::Client> {
     builder.build()
 }
 
+/// Build a reqwest client like [`build_client`], but with a custom `User-Agent` header
+/// so both `robots.txt` and page fetches identify themselves correctly.
+pub fn build_client_ua(proxy: Option<&str>, user_agent: &str) -> reqwest::Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().user_agent(user_agent);
+    if let Some(p) = proxy {
+        builder = builder.proxy(reqwest::Proxy::all(p)?);
+    }
+    builder.build()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +74,11 @@ mod tests {
     fn builds_client_with_and_without_proxy() {
         assert!(build_client(None).is_ok());
         assert!(build_client(Some("socks5://127.0.0.1:9050")).is_ok());
+    }
+
+    #[test]
+    fn builds_client_ua_with_and_without_proxy() {
+        assert!(build_client_ua(None, "kirby-crawler/1.0").is_ok());
+        assert!(build_client_ua(Some("socks5://127.0.0.1:9050"), "kirby-crawler/1.0").is_ok());
     }
 }

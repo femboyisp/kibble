@@ -23,6 +23,7 @@ mod minhash;
 mod bench;
 mod soul;
 mod mcp;
+mod crawl;
 
 #[derive(Parser)]
 #[command(
@@ -95,6 +96,20 @@ enum Command {
     },
     /// Run an MCP (Model Context Protocol) server over stdio, exposing KIRBY's tools.
     Mcp,
+    /// Crawl a website (BFS, same-host, markdown) into the ingest tree for `build`.
+    Crawl {
+        /// Seed URL to crawl.
+        url: String,
+        #[arg(long)]
+        depth: Option<usize>,
+        #[arg(long = "max-pages")]
+        max_pages: Option<usize>,
+        #[arg(long)]
+        out: Option<String>,
+        /// Follow links to other hosts (default: same host only).
+        #[arg(long = "all-hosts")]
+        all_hosts: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -259,6 +274,10 @@ async fn main() {
         }
         Command::Mcp => {
             mcp::run_mcp(std::path::Path::new(".")).await.expect("mcp");
+        }
+        Command::Crawl { url, depth, max_pages, out, all_hosts } => {
+            let st = crawl::run_crawl(std::path::Path::new("."), &url, depth, max_pages, out, all_hosts).await.expect("crawl");
+            println!("Crawled {} → {} pages, {} skipped → {}", st.seed, st.pages, st.skipped, st.out_dir);
         }
     }
 }
