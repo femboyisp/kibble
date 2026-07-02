@@ -5,6 +5,14 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Soul / serving-artifact emitter — `kirby soul build`
+
+- **`kirby soul build [--soul] [--out]`** compiles a versioned `soul.toml` (persona + system prompt(s)
+  + sampling + tools + optional base template) into serving artifacts: `generation_config.json`,
+  `system_prompt.txt`, `tools.json`, `chat_template.jinja` (marker substitution — `{{SOUL_DEFAULT_SYSTEM}}`
+  → JSON-escaped prompt), and `manifest.json` (sha256 — the registry seed). Pure/deterministic, no new
+  deps; ships `soul.example.toml` + `docs/SOUL.md`. Automates/versions the hand-assembled serving bundle.
+
 ## Model benchmark harness — `kirby bench`
 
 - **`kirby bench [--strict]`** benchmarks a *served* model (any OpenAI-compatible endpoint) against

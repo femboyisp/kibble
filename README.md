@@ -46,6 +46,7 @@ kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leaka
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
+kirby soul build            # compile soul.toml → serving artifacts (chat template, gen config, tools, manifest)
 ```
 
 The full loop: **fetch/ingest → build → pack → train (Kaggle/Unsloth) → eval.**
@@ -64,6 +65,7 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | `eval` | 🌟 **Star Rod** | grades dataset quality (readiness, dedup, leakage, balance, diversity) + gates CI |
 | `caps` | ✨ **Copy Ability** | inhale a repo's **skills** and keep them in your registry |
 | `bench` | 🥊 **Fight** | benchmark a served model (quality + speed) against your suite; gate CI |
+| `soul` | 👻 **Soul** | compile `soul.toml` → serving artifacts (system prompt, sampling, tools, chat template) |
 
 ## Capabilities (`kirby caps`)
 
