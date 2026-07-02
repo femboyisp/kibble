@@ -13,6 +13,16 @@ the project is pre-1.0 and unversioned.
   → JSON-escaped prompt), and `manifest.json` (sha256 — the registry seed). Pure/deterministic, no new
   deps; ships `soul.example.toml` + `docs/SOUL.md`. Automates/versions the hand-assembled serving bundle.
 
+## MCP server — `kirby mcp`
+
+- **`kirby mcp`** runs a stdio JSON-RPC 2.0 server (hand-rolled, no MCP SDK dep) exposing the full
+  measure/emit loop as tools an agent/harness (or Claude Code/Desktop) can call: `build`, `eval`,
+  `bench`, `soul_build`, `caps_list`, `caps_install`. `initialize`/`tools/list`/`tools/call`/`ping` +
+  notifications + correct error codes (`-32601`/`-32602`/`-32700`); tool failures → `isError`.
+- The harness **integration surface** (the harness itself is a separate project). stdio = local-trust,
+  no listener; URL sources reuse the fetch SSRF guards; results are JSON. `docs/MCP.md` has client
+  registration. No new crate deps.
+
 ## Web-research / tool-execution bench — `method = "research"`
 
 - Adds an **agentic** benchmark method: the model calls `web_search` / `fetch_page`, the harness
