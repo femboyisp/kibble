@@ -1,0 +1,2 @@
+{"id":"k1","prompt":"What is the capital of France? Answer in one word.","expected":["Paris"]}
+{"id":"k2","prompt":"What language has the file extension .rs? One word.","expected":["Rust"]}
