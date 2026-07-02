@@ -90,6 +90,7 @@ pub fn doc_to_rows(doc: &Document) -> Vec<Row> {
 }
 
 
+#[derive(Serialize)]
 pub struct BuildStats {
     pub train: usize,
     pub valid: usize,

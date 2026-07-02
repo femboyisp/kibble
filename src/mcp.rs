@@ -13,8 +13,43 @@ pub fn tool_schemas() -> Value {
     ])
 }
 
-async fn call_tool(_repo_root: &Path, name: &str, _args: &Value) -> Result<String, String> {
-    Err(format!("tool '{name}' not yet wired"))
+async fn call_tool(repo_root: &Path, name: &str, args: &Value) -> Result<String, String> {
+    let s = |k: &str| args.get(k).and_then(|v| v.as_str());
+    let b = |k: &str| args.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let dir = |k: &str| s(k).map(|p| repo_root.join(p)).unwrap_or_else(|| repo_root.to_path_buf());
+    match name {
+        "build" => {
+            let stats = crate::build::run_build(&dir("path")).await.map_err(|e| e.to_string())?;
+            serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())
+        }
+        "eval" => {
+            let rep = crate::eval::run_eval(&dir("path"), b("strict")).map_err(|e| e.to_string())?;
+            serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())
+        }
+        "bench" => {
+            let rep = crate::bench::run_bench(&dir("path"), b("strict")).await.map_err(|e| e.to_string())?;
+            serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())
+        }
+        "soul_build" => {
+            let soul = repo_root.join(s("soul").unwrap_or("soul.toml"));
+            let out = repo_root.join(s("out").unwrap_or("soul/dist"));
+            let m = crate::soul::run_soul_build(&soul, &out).map_err(|e| e.to_string())?;
+            serde_json::to_string_pretty(&m).map_err(|e| e.to_string())
+        }
+        "caps_list" => {
+            let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+            let root = crate::caps::caps_root(&cfg.caps, if b("project") { Some(repo_root) } else { None });
+            serde_json::to_string_pretty(&crate::caps::list(&root)).map_err(|e| e.to_string())
+        }
+        "caps_install" => {
+            let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+            let src = s("src").ok_or_else(|| "missing 'src'".to_string())?;
+            let names = crate::caps::install_source(repo_root, &cfg, src, b("force"), b("project"), false)
+                .await.map_err(|e| e.to_string())?;
+            serde_json::to_string_pretty(&names).map_err(|e| e.to_string())
+        }
+        other => Err(format!("unknown tool '{other}'")),
+    }
 }
 
 fn err_response(id: Value, code: i64, message: &str) -> Value {
@@ -108,5 +143,34 @@ mod tests {
         // caps_install missing src → -32602
         let bad = handle_message(root, &json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"caps_install","arguments":{}}})).await.unwrap();
         assert_eq!(bad["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    async fn call_eval_and_caps_list() {
+        // temp repo with a minimal built dataset
+        let root = std::env::temp_dir().join(format!("kirby_mcp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ds = root.join("data/datasets/unsloth");
+        std::fs::create_dir_all(&ds).unwrap();
+        let row = |u:&str,a:&str| format!("{{\"messages\":[{{\"role\":\"user\",\"content\":{}}},{{\"role\":\"assistant\",\"content\":{}}}]}}", serde_json::to_string(u).unwrap(), serde_json::to_string(a).unwrap());
+        let train: String = (0..60).map(|i| row(&format!("q{i}"), &format!("distinct answer {i} alpha beta gamma delta epsilon zeta eta theta iota kappa number {i}"))).collect::<Vec<_>>().join("\n");
+        std::fs::write(ds.join("train.jsonl"), train).unwrap();
+        std::fs::write(ds.join("valid.jsonl"), row("held","a fresh held out answer alpha beta gamma delta epsilon")).unwrap();
+        std::fs::write(ds.join("test.jsonl"), "").unwrap();
+        std::fs::write(root.join("kirby.toml"), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
+
+        // eval tool → content has a quality report, not an error
+        let ev = handle_message(&root, &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"eval","arguments":{}}})).await.unwrap();
+        assert_eq!(ev["result"]["isError"], false);
+        let text = ev["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("quality_score"));
+
+        // caps_list tool (project scope, empty registry) → not an error, valid JSON array
+        let cl = handle_message(&root, &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"caps_list","arguments":{"project":true}}})).await.unwrap();
+        assert_eq!(cl["result"]["isError"], false);
+
+        // unknown tool → isError true
+        let bad = handle_message(&root, &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope","arguments":{}}})).await.unwrap();
+        assert_eq!(bad["result"]["isError"], true);
     }
 }
