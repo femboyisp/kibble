@@ -5,8 +5,8 @@ pub fn tool_schemas() -> Value {
     let path_arg = json!({"path":{"type":"string","description":"working dir (default '.')"}});
     json!([
         {"name":"build","description":"Build the training dataset from sources; returns BuildStats.","inputSchema":{"type":"object","properties":path_arg}},
-        {"name":"eval","description":"Grade dataset quality; returns the QualityReport.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"strict":{"type":"boolean"}}}},
-        {"name":"bench","description":"Benchmark a served model; returns the BenchReport.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"strict":{"type":"boolean"}}}},
+        {"name":"eval","description":"Grade dataset quality; returns the QualityReport (check `overall`).","inputSchema":{"type":"object","properties":{"path":{"type":"string"}}}},
+        {"name":"bench","description":"Benchmark a served model; returns the BenchReport (check `overall`).","inputSchema":{"type":"object","properties":{"path":{"type":"string"}}}},
         {"name":"soul_build","description":"Compile soul.toml into serving artifacts; returns the manifest.","inputSchema":{"type":"object","properties":{"soul":{"type":"string"},"out":{"type":"string"}}}},
         {"name":"caps_list","description":"List installed capability skills.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"project":{"type":"boolean"}}}},
         {"name":"caps_install","description":"Install skills from a path or URL.","inputSchema":{"type":"object","properties":{"src":{"type":"string"},"force":{"type":"boolean"},"project":{"type":"boolean"}},"required":["src"]}}
