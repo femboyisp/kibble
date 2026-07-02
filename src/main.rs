@@ -23,6 +23,7 @@ mod minhash;
 mod bench;
 mod soul;
 mod mcp;
+mod crawl;
 
 #[derive(Parser)]
 #[command(
