@@ -20,6 +20,7 @@ mod pack;
 mod fetch;
 mod extract;
 mod minhash;
+mod bench;
 
 #[derive(Parser)]
 #[command(
@@ -78,6 +79,12 @@ enum Command {
     Caps {
         #[command(subcommand)]
         action: CapsAction,
+    },
+    /// Benchmark a served model (OpenAI-compatible endpoint) against the [[bench.benchmark]] suite.
+    Bench {
+        /// Exit nonzero if the model fails the benchmark gate.
+        #[arg(long)]
+        strict: bool,
     },
 }
 
@@ -189,6 +196,15 @@ async fn main() {
                     println!("{}", if removed { format!("Removed {name}") } else { format!("{name} not found") });
                 }
             }
+        }
+        Command::Bench { strict } => {
+            let r = bench::run_bench(std::path::Path::new("."), strict).await.expect("bench");
+            println!("Benchmarks: {}/100 — {} ({} suites)", r.quality_score,
+                if r.overall { "PASS" } else { "FAIL" }, r.benchmarks.len());
+            for b in &r.benchmarks {
+                println!("  {:<20} {:.3} (>= {:.3}) · {:.1} tok/s · {}", b.name, b.score, b.threshold, b.mean_tok_s, if b.ok {"ok"} else {"FAIL"});
+            }
+            if strict && !r.overall { std::process::exit(1); }
         }
         Command::Ingest { source } => {
             use std::path::Path;

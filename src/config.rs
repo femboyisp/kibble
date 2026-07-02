@@ -317,6 +317,42 @@ impl Default for PathsConfig {
     }
 }
 
+fn default_bench_out() -> String { "bench/report".to_string() }
+fn default_bench_temp() -> f64 { 0.0 }
+fn default_bench_max_tokens() -> usize { 512 }
+
+#[derive(Debug, Deserialize)]
+pub struct BenchModelConfig {
+    pub base_url: String,
+    pub model: String,
+    #[serde(default = "default_bench_temp")] pub temperature: f64,
+    #[serde(default = "default_bench_max_tokens")] pub max_tokens: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BenchJudgeConfig {
+    pub base_url: String,
+    pub model: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BenchmarkEntry {
+    pub name: String,
+    pub path: String,
+    pub method: String,
+    pub threshold: f64,
+    #[serde(default)] pub system_prompt: Option<String>,
+    #[serde(default)] pub min_tokens_per_sec: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BenchConfig {
+    #[serde(default = "default_bench_out")] pub out: String,
+    pub model: BenchModelConfig,
+    #[serde(default)] pub judge: Option<BenchJudgeConfig>,
+    #[serde(default)] pub benchmark: Vec<BenchmarkEntry>,
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct KirbyConfig {
     #[serde(default)]
@@ -339,6 +375,8 @@ pub struct KirbyConfig {
     pub caps: CapsConfig,
     #[serde(default)]
     pub curate: CurateConfig,
+    #[serde(default)]
+    pub bench: Option<BenchConfig>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -535,6 +573,31 @@ mod tests {
         assert_eq!(e.dataset_dir.as_deref(), Some("d"));
         assert_eq!(e.thresholds.max_duplicate_rate, 0.05);
         assert_eq!(e.thresholds.min_rows, 50);
+    }
+
+    #[test]
+    fn bench_config_parses() {
+        let toml = r#"
+[bench]
+out = "bench/report"
+[bench.model]
+base_url = "http://localhost:8000/v1"
+model = "style-lora"
+[[bench.benchmark]]
+name = "qa"
+path = "benchmarks/qa.jsonl"
+method = "contains"
+threshold = 0.7
+"#;
+        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        let b = cfg.bench.unwrap();
+        assert_eq!(b.out, "bench/report");
+        assert_eq!(b.model.model, "style-lora");
+        assert_eq!(b.model.temperature, 0.0);
+        assert_eq!(b.model.max_tokens, 512);
+        assert_eq!(b.benchmark.len(), 1);
+        assert_eq!(b.benchmark[0].method, "contains");
+        assert!(b.judge.is_none());
     }
 
     #[test]
