@@ -5,6 +5,17 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Model benchmark harness — `kirby bench`
+
+- **`kirby bench [--strict]`** benchmarks a *served* model (any OpenAI-compatible endpoint) against
+  an extensible suite: `[[bench.benchmark]]` + a `cases.jsonl`, scored by `contains` / `mcq` /
+  `judge`, with per-request **latency + tokens/sec**. Per-benchmark thresholds → overall PASS +
+  0–100 score; `--strict` exits nonzero for CI. Writes `bench/report.{json,md}`; ships a starter
+  suite + `docs/BENCH.md`; keys env-only; panic-safe on malformed endpoint responses.
+- This is the self-improvement loop's steering signal ("did the model get better / fast enough?").
+  KIRBY is the tool, not the harness/model. A live web-research / tool-execution
+  ("beat-Perplexity") benchmark is the flagship follow-up.
+
 ## Active curation — `build` produces gate-passing datasets
 
 - **Dedup + leakage-safe split:** `build` now collapses rows with the same normalized answer and

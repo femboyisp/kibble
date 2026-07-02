@@ -45,6 +45,7 @@ kirby pack                  # package the build output into a Kaggle dataset bun
 kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leakage, balance); gate CI
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
+kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
 ```
 
 The full loop: **fetch/ingest → build → pack → train (Kaggle/Unsloth) → eval.**
@@ -62,6 +63,7 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | `pack` | 🎁 **Mix** | bundles the meal for Kaggle/Unsloth training |
 | `eval` | 🌟 **Star Rod** | grades dataset quality (readiness, dedup, leakage, balance, diversity) + gates CI |
 | `caps` | ✨ **Copy Ability** | inhale a repo's **skills** and keep them in your registry |
+| `bench` | 🥊 **Fight** | benchmark a served model (quality + speed) against your suite; gate CI |
 
 ## Capabilities (`kirby caps`)
 
@@ -170,6 +172,32 @@ Thresholds live under `[eval.thresholds]` (see `docs/EVAL.md`). On a real 59k-ro
 14% train/valid leakage and 8.5% duplicates — exactly the issues that silently wreck a fine-tune.
 Active curation that *fixes* a failing dataset (dedup/filter/rebalance in `build`) and DPO/
 pretraining formats are the next steps.
+
+## Bench (model benchmarks)
+
+Where `eval` grades the *dataset*, `kirby bench` grades the *model*. Point it at any
+OpenAI-compatible endpoint (your vLLM / MLX server), run an **extensible** benchmark suite, score
+quality **and speed**, and gate:
+
+```toml
+[bench.model]
+base_url = "http://hack-mini:8000/v1"
+model    = "style-lora"
+[[bench.benchmark]]
+name = "knowledge"
+path = "benchmarks/knowledge.jsonl"
+method = "contains"      # contains | mcq | judge
+threshold = 0.7
+```
+
+```bash
+kirby bench            # score + latency report → bench/report/{report.json,report.md}
+kirby bench --strict   # exit 1 if the model fails the gate (CI)
+```
+
+A benchmark = a `[[bench.benchmark]]` entry + a `cases.jsonl`; **add a file → add a benchmark**
+(see `docs/BENCH.md`). This is the loop's "did the model get better / is it fast enough?" signal.
+A live **web-research / tool-execution** ("beat-Perplexity") benchmark is the flagship follow-up.
 
 ## Extract
 
