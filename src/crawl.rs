@@ -55,7 +55,7 @@ pub fn normalize_url(url: &str) -> String {
                 Some(i) => (rest[..i].to_lowercase(), rest[i..].to_string()),
                 None => (rest.to_lowercase(), String::new()),
             };
-            let path = if path.len() > 1 && path.ends_with('/') { path.trim_end_matches('/').to_string() } else { path };
+            let path = if path.ends_with('/') { path.trim_end_matches('/').to_string() } else { path };
             format!("{scheme}://{host}{path}")
         }
         None => u.to_string(),
@@ -187,15 +187,28 @@ pub struct CrawlStats {
     pub out_dir: String,
 }
 
+/// Lowercase alnum characters kept as-is; any other char collapses to a single '-'.
+/// Leading/trailing '-' trimmed. Result truncated to 100 chars (cap filename length).
+fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() { out.push(ch.to_ascii_lowercase()); }
+        else if !out.ends_with('-') { out.push('-'); }
+    }
+    let out = out.trim_matches('-');
+    let out = if out.len() > 100 {
+        // truncate on a char boundary at or before 100 bytes (all chars here are ASCII anyway)
+        &out[..100]
+    } else {
+        out
+    };
+    out.trim_matches('-').to_string()
+}
+
 fn page_slug(url: &str) -> String {
     let path = url.split("://").nth(1).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("/");
-    let mut s = String::new();
-    for ch in path.chars() {
-        if ch.is_ascii_alphanumeric() { s.push(ch.to_ascii_lowercase()); }
-        else if !s.ends_with('-') { s.push('-'); }
-    }
-    let s = s.trim_matches('-').to_string();
-    if s.is_empty() { "index".to_string() } else { s }
+    let sl = slugify(path);
+    if sl.is_empty() { "index".to_string() } else { sl }
 }
 
 fn origin(url: &str) -> Option<String> {
@@ -213,22 +226,31 @@ pub async fn run_crawl(
     let max_pages = max_pages.unwrap_or(cfg.max_pages);
     let same_host = cfg.same_host && !all_hosts;
     let proxy = crate::net::resolve_proxy(None, |k| std::env::var(k).ok());
-    let client = crate::net::build_client(proxy.as_deref())
+    let client = crate::net::build_client_ua(proxy.as_deref(), &cfg.user_agent)
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
 
     let seed_host = crate::serve::url_host(seed).unwrap_or_default();
     let disallowed = if cfg.respect_robots {
         match origin(seed) {
-            Some(o) => match crate::web::fetch_url_capped(&client, &format!("{o}/robots.txt"), 100_000).await {
-                Ok(txt) => parse_robots(&txt, &cfg.user_agent),
-                Err(_) => Vec::new(),
-            },
+            Some(o) => {
+                let robots_url = format!("{o}/robots.txt");
+                if crate::serve::url_is_allowed(&robots_url, &cfg.allow_hosts).is_ok() {
+                    match crate::web::fetch_url_capped(&client, &robots_url, 100_000).await {
+                        Ok(txt) => parse_robots(&txt, &cfg.user_agent),
+                        Err(_) => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                }
+            }
             None => Vec::new(),
         }
     } else { Vec::new() };
 
     let out_rel = out.unwrap_or(cfg.out.clone());
-    let out_dir = repo_root.join(&out_rel).join(format!("crawl-{}", page_slug(&seed_host)));
+    let hslug = slugify(&seed_host);
+    let hslug = if hslug.is_empty() { "site".to_string() } else { hslug };
+    let out_dir = repo_root.join(&out_rel).join(format!("crawl-{hslug}"));
     std::fs::create_dir_all(&out_dir)?;
 
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
@@ -333,7 +355,7 @@ mod tests {
     fn normalize_url_dedups() {
         assert_eq!(normalize_url("https://EX.com/a/"), "https://ex.com/a");
         assert_eq!(normalize_url("https://ex.com/a#top"), "https://ex.com/a");
-        assert_eq!(normalize_url("https://ex.com/"), "https://ex.com/");
+        assert_eq!(normalize_url("https://ex.com/"), "https://ex.com");
     }
 
     #[test]
@@ -356,6 +378,15 @@ mod tests {
         assert!(md.contains("- one") && md.contains("- two"));
         assert!(md.contains("```") && md.contains("code line"));
         assert!(!md.contains("skip")); // nav stripped
+    }
+
+    #[test]
+    fn slugify_host_distinct() {
+        assert_eq!(slugify("docs.example.com"), "docs-example-com");
+        assert_eq!(slugify("a.b.c"), "a-b-c");
+        assert_ne!(slugify("docs.example.com"), "index");
+        assert_ne!(slugify("a.b.c"), "index");
+        assert_ne!(slugify("docs.example.com"), slugify("a.b.c"));
     }
 
     #[test]

@@ -15,3 +15,8 @@ kirby crawl https://docs.example.com --depth 2 --max-pages 100
 
 Every URL is SSRF-guarded and byte-capped; `robots.txt` is honored. **Static HTML only** — JS-rendered
 pages need a headless browser (a follow-up).
+
+> **`--all-hosts` caveat:** only the *seed* host's `robots.txt` is fetched and honored. When
+> `--all-hosts` lets the crawl follow links off the seed host, those off-host pages are fetched
+> **without** consulting their own `robots.txt` (per-host robots fetching is a follow-up). Use
+> `--all-hosts` responsibly.
