@@ -199,7 +199,10 @@ kirby bench --strict   # exit 1 if the model fails the gate (CI)
 
 A benchmark = a `[[bench.benchmark]]` entry + a `cases.jsonl`; **add a file → add a benchmark**
 (see `docs/BENCH.md`). This is the loop's "did the model get better / is it fast enough?" signal.
-A live **web-research / tool-execution** ("beat-Perplexity") benchmark is the flagship follow-up.
+A **web-research / tool-execution** method (`method = "research"`) runs an agentic loop — the model
+calls `web_search` / `fetch_page` (SearXNG or DuckDuckGo + KIRBY's page fetch), the harness executes
+them, and the final answer is scored + timed end-to-end (the measurable "beat-Perplexity"). `fetch_page`
+is SSRF-guarded + byte-capped. See `docs/BENCH.md`.
 
 ## Extract
 

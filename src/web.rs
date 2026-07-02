@@ -61,9 +61,23 @@ pub async fn fetch_url(client: &reqwest::Client, url: &str) -> std::io::Result<S
         .map_err(|e| std::io::Error::other(format!("read body failed for {url}: {e}")))
 }
 
+/// Fetch a URL, reading at most `max_bytes` of the body (streamed cap), lossy-decoded to text.
+pub async fn fetch_url_capped(client: &reqwest::Client, url: &str, max_bytes: u64) -> std::io::Result<String> {
+    let mut resp = client.get(url).send().await.map_err(|e| std::io::Error::other(format!("fetch {url}: {e}")))?;
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| std::io::Error::other(format!("read {url}: {e}")))? {
+        let room = (max_bytes as usize).saturating_sub(buf.len());
+        if room == 0 { break; }
+        buf.extend_from_slice(&chunk[..room.min(chunk.len())]);
+        if buf.len() as u64 >= max_bytes { break; }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::extract_main_text;
+    use super::fetch_url_capped;
 
     #[tokio::test]
     async fn fetch_url_gets_body_from_localhost() {
@@ -144,5 +158,19 @@ mod tests {
         let html = "<html><body><article><blockquote><p>quoted line</p></blockquote></article></body></html>";
         // blockquote text already contains the <p> text; must appear once, not twice
         assert_eq!(super::extract_main_text(html), "quoted line");
+    }
+
+    #[tokio::test]
+    async fn fetch_url_capped_caps_bytes() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let big = "x".repeat(10_000);
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", big.len(), big);
+        std::thread::spawn(move || { if let Ok((mut s,_)) = listener.accept() { let mut b=[0u8;1024]; let _=s.read(&mut b); let _=s.write_all(resp.as_bytes()); }});
+        let client = crate::net::build_client(None).unwrap();
+        let body = fetch_url_capped(&client, &format!("http://{addr}/"), 100).await.unwrap();
+        assert!(body.len() <= 100, "capped, got {}", body.len());
     }
 }

@@ -343,6 +343,19 @@ pub struct BenchmarkEntry {
     pub threshold: f64,
     #[serde(default)] pub system_prompt: Option<String>,
     #[serde(default)] pub min_tokens_per_sec: Option<f64>,
+    #[serde(default)] pub scorer: Option<String>,
+    #[serde(default)] pub max_turns: Option<usize>,
+    #[serde(default)] pub fetch_chars: Option<usize>,
+    #[serde(default)] pub fetch_bytes: Option<u64>,
+}
+
+fn default_search_max_results() -> usize { 5 }
+
+#[derive(Debug, Deserialize)]
+pub struct BenchSearchConfig {
+    #[serde(default)] pub base_url: Option<String>,
+    #[serde(default = "default_search_max_results")] pub max_results: usize,
+    #[serde(default)] pub allow_hosts: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -351,6 +364,7 @@ pub struct BenchConfig {
     pub model: BenchModelConfig,
     #[serde(default)] pub judge: Option<BenchJudgeConfig>,
     #[serde(default)] pub benchmark: Vec<BenchmarkEntry>,
+    #[serde(default)] pub search: Option<BenchSearchConfig>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -712,6 +726,19 @@ threshold = 0.7
         assert_eq!(e.thresholds.max_near_leakage_rate, 0.0);
         assert_eq!(e.thresholds.near_dup_threshold, 0.85);
         assert_eq!(e.thresholds.near_shingle_size, 5);
+    }
+
+    #[test]
+    fn bench_search_and_research_fields() {
+        let toml = "[bench]\n[bench.model]\nbase_url=\"u\"\nmodel=\"m\"\n[bench.search]\nmax_results=3\nallow_hosts=[\"127.0.0.1\"]\n[[bench.benchmark]]\nname=\"r\"\npath=\"r.jsonl\"\nmethod=\"research\"\nthreshold=0.5\nscorer=\"contains\"\nmax_turns=3\n";
+        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        let b = cfg.bench.unwrap();
+        let s = b.search.unwrap();
+        assert_eq!(s.max_results, 3);
+        assert_eq!(s.allow_hosts, vec!["127.0.0.1".to_string()]);
+        assert!(s.base_url.is_none());
+        assert_eq!(b.benchmark[0].scorer.as_deref(), Some("contains"));
+        assert_eq!(b.benchmark[0].max_turns, Some(3));
     }
 
     #[test]
