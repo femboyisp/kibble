@@ -20,6 +20,7 @@ mod pack;
 mod fetch;
 mod extract;
 mod minhash;
+mod bench;
 
 #[derive(Parser)]
 #[command(
