@@ -13,6 +13,17 @@ the project is pre-1.0 and unversioned.
   → JSON-escaped prompt), and `manifest.json` (sha256 — the registry seed). Pure/deterministic, no new
   deps; ships `soul.example.toml` + `docs/SOUL.md`. Automates/versions the hand-assembled serving bundle.
 
+## Web-research / tool-execution bench — `method = "research"`
+
+- Adds an **agentic** benchmark method: the model calls `web_search` / `fetch_page`, the harness
+  executes them (SearXNG JSON when `[bench.search].base_url` set, else a DuckDuckGo scrape with
+  `uddg` decode; page fetch via `web::fetch_url_capped` + `extract_main_text`), feeds results back
+  over the OpenAI tools protocol, and the **final** answer is scored (contains/judge) plus
+  **turns / tool-calls / wall-time** (the measurable "beat-Perplexity"). `max_turns` cap; per-case
+  faults score 0 (never abort).
+- **Security:** `fetch_page` is SSRF-guarded (`serve::url_is_allowed` + `[bench.search].allow_hosts`
+  bypass — model-chosen URLs can't reach loopback/private) and byte-capped. No new deps.
+
 ## Model benchmark harness — `kirby bench`
 
 - **`kirby bench [--strict]`** benchmarks a *served* model (any OpenAI-compatible endpoint) against
