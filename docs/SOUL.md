@@ -30,3 +30,7 @@ KIRBY never parses jinja — it only substitutes the marker.
 `[persona.prompts]` holds named prompts (blog/terse/…); `[persona].default` picks which is baked
 (`"system_prompt"` = the top-level `[persona].system_prompt`). The others are yours to send as system
 messages at call time.
+
+> **Caveat:** the prompt is escaped as a JSON string, not neutralized for Jinja. Avoid raw
+> `{{`, `}}`, `{%`, `%}`, `{#` in a soul prompt destined for a chat template — the template lexer may
+> still act on them.
