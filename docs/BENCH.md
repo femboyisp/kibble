@@ -54,3 +54,6 @@ max_turns = 4
 - `fetch_page` is **SSRF-guarded** (blocks loopback/private unless in `allow_hosts`) and byte-capped
   (`fetch_bytes`, default 2 MB) + char-truncated (`fetch_chars`, default 4000).
 - Report shows `turns` and `wall ms` (end-to-end) alongside model-side `latency ms`.
+
+> **Note:** `tok/s` and `min_tokens_per_sec` are not meaningful for `research` benchmarks (tokens
+> arent accumulated across the tool loop) — gate research on `mean_wall_ms`/score instead.

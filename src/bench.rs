@@ -258,8 +258,11 @@ pub async fn run_bench(repo_root: &Path, _strict: bool) -> std::io::Result<Bench
                                 let judge = bench.judge.as_ref().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("research '{}' scorer=judge but no [bench.judge]", b.name)))?;
                                 let rubric = c.rubric.clone().unwrap_or_else(|| "Rate the answer's quality.".into());
                                 let jp = format!("Question:\n{}\n\nAnswer:\n{}\n\nRubric: {}\nReply with ONLY JSON: {{\"score\": <0.0-1.0>}}.", c.prompt, answer, rubric);
-                                let (jout, _, _) = chat_complete(&client, &judge.base_url, &judge.model, &judge_key, None, &jp, 0.0, 64).await?;
-                                parse_judge_score(&jout).unwrap_or(0.0)
+                                // A judge transport error scores this case 0 (research never aborts the suite).
+                                match chat_complete(&client, &judge.base_url, &judge.model, &judge_key, None, &jp, 0.0, 64).await {
+                                    Ok((jout, _, _)) => parse_judge_score(&jout).unwrap_or(0.0),
+                                    Err(_) => 0.0,
+                                }
                             }
                             _ => if contains_pass(&answer, &c.expected) { 1.0 } else { 0.0 },
                         };
@@ -410,12 +413,12 @@ pub fn format_results(results: &[SearchResult]) -> String {
 fn render_md(r: &BenchReport) -> String {
     let mut s = format!("# Benchmarks — {} / 100 — {} (model `{}`)\n\n", r.quality_score,
         if r.overall { "PASS" } else { "FAIL" }, r.model);
-    s.push_str("| benchmark | method | score | threshold | tok/s | latency ms | turns | wall ms | status |\n|---|---|---|---|---|---|---|---|---|\n");
+    s.push_str("| benchmark | method | score | threshold | tok/s | latency ms | turns | tool-calls | wall ms | status |\n|---|---|---|---|---|---|---|---|---|---|\n");
     for b in &r.benchmarks {
         let opt = |o: Option<f64>| o.map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into());
-        s.push_str(&format!("| {} | {} | {:.3} | {:.3} | {:.1} | {:.0} | {} | {} | {} |\n",
+        s.push_str(&format!("| {} | {} | {:.3} | {:.3} | {:.1} | {:.0} | {} | {} | {} | {} |\n",
             b.name, b.method, b.score, b.threshold, b.mean_tok_s, b.mean_latency_ms,
-            opt(b.mean_turns), opt(b.mean_wall_ms), if b.ok { "ok" } else { "FAIL" }));
+            opt(b.mean_turns), opt(b.mean_tool_calls), opt(b.mean_wall_ms), if b.ok { "ok" } else { "FAIL" }));
     }
     let fails: Vec<&str> = r.benchmarks.iter().filter(|b| !b.ok).map(|b| b.name.as_str()).collect();
     if !fails.is_empty() { s.push_str(&format!("\n## Failing\n{}\n", fails.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n"))); }
