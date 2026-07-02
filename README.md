@@ -39,6 +39,7 @@ cargo build --release   # binary at target/release/kirby
 kirby clean                 # apply the text-cleaning rules to stdin → stdout
 kirby ingest <source>       # pull a local source (twitter archive, textfiles) into data/raw/local/
 kirby fetch <url> [--name]  # download/resolve a URL into data/ingest/<slug>/ (see Handlers)
+kirby crawl <url>           # BFS-crawl a site (same-host, robots-safe) → markdown in the ingest tree
 kirby extract <path|dir>    # turn artifacts → text (OCR / transcription / PDF / video / office) into data/extracted/
 kirby build                 # raw docs + configured sources → train/valid/test JSONL + catalog + stats
 kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
@@ -59,6 +60,7 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | Command | Ability | What it does |
 |---------|---------|--------------|
 | `fetch` / `serve` | 💨 **Inhale** | sucks in whatever you point it at (URLs, repos, datasets, file hosts) |
+| `crawl` | 🕸️ **Web Grab** | BFS-crawls a whole site → clean markdown (robots-safe, polite, SSRF-guarded) |
 | `extract` | ⭐ **Copy** | gains the artifact's power — OCR / transcription / PDF / video / office → text |
 | `clean` | 🌬️ **Star Spit** | spits out the junk (mentions, URLs, hashtags, zero-width) |
 | `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset (**dedups + leakage-safe split**) |
