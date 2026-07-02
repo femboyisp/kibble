@@ -92,6 +92,9 @@ pub struct BenchResult {
     pub mean_tok_s: f64,
     pub mean_latency_ms: f64,
     pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] pub mean_turns: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub mean_tool_calls: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub mean_wall_ms: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -157,6 +160,61 @@ async fn chat_complete(
     Ok((content.unwrap_or_default(), tokens, ms))
 }
 
+async fn web_search(client: &reqwest::Client, search: &crate::config::BenchSearchConfig, query: &str) -> String {
+    let results = if let Some(base) = search.base_url.as_deref().filter(|s| !s.is_empty()) {
+        let url = format!("{}/search?q={}&format=json", base.trim_end_matches('/'), urlencode(query));
+        match crate::web::fetch_url(client, &url).await { Ok(b) => parse_searxng_results(&b, search.max_results), Err(_) => Vec::new() }
+    } else {
+        let url = format!("https://html.duckduckgo.com/html/?q={}", urlencode(query));
+        match crate::web::fetch_url(client, &url).await { Ok(h) => parse_ddg_results(&h, search.max_results), Err(_) => Vec::new() }
+    };
+    format_results(&results)
+}
+
+async fn fetch_page(client: &reqwest::Client, url: &str, allow_hosts: &[String], max_bytes: u64, max_chars: usize) -> String {
+    if let Err(e) = crate::serve::url_is_allowed(url, allow_hosts) {
+        return format!("Blocked: {e}");
+    }
+    match crate::web::fetch_url_capped(client, url, max_bytes).await {
+        Ok(html) => crate::web::extract_main_text(&html).chars().take(max_chars).collect(),
+        Err(e) => format!("Fetch failed: {e}"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_research_case(
+    client: &reqwest::Client, base_url: &str, model: &str, key: &str, temperature: f64, max_tokens: usize,
+    search: &crate::config::BenchSearchConfig, prompt: &str, max_turns: usize, fetch_bytes: u64, fetch_chars: usize,
+) -> std::io::Result<(String, u128, u128, usize, usize)> {
+    let tools = research_tools();
+    let mut messages = vec![serde_json::json!({"role":"user","content":prompt})];
+    let (mut model_ms, mut n_tool_calls) = (0u128, 0usize);
+    let wall = std::time::Instant::now();
+    let mut answer = String::new();
+    for turn in 0..max_turns {
+        let (content, calls, _tok, ms) = chat_turn(client, base_url, model, key, &messages, Some(&tools), temperature, max_tokens).await?;
+        model_ms += ms;
+        if calls.is_empty() {
+            answer = content.unwrap_or_default();
+            return Ok((answer, model_ms, wall.elapsed().as_millis(), turn + 1, n_tool_calls));
+        }
+        // record the assistant tool-call message, then execute each call
+        messages.push(serde_json::json!({"role":"assistant","content":content,"tool_calls":
+            calls.iter().map(|c| serde_json::json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>()}));
+        for c in &calls {
+            n_tool_calls += 1;
+            let args: serde_json::Value = serde_json::from_str(&c.arguments).unwrap_or(serde_json::json!({}));
+            let result = match c.name.as_str() {
+                "web_search" => web_search(client, search, args.get("query").and_then(|q| q.as_str()).unwrap_or("")).await,
+                "fetch_page" => fetch_page(client, args.get("url").and_then(|u| u.as_str()).unwrap_or(""), &search.allow_hosts, fetch_bytes, fetch_chars).await,
+                other => format!("Unknown tool: {other}"),
+            };
+            messages.push(serde_json::json!({"role":"tool","tool_call_id":c.id,"content":result}));
+        }
+    }
+    Ok((answer, model_ms, wall.elapsed().as_millis(), max_turns, n_tool_calls))
+}
+
 fn env_key(names: &[&str]) -> String {
     for n in names { if let Ok(v) = std::env::var(n) { if !v.is_empty() { return v; } } }
     String::new()
@@ -179,8 +237,37 @@ pub async fn run_bench(repo_root: &Path, _strict: bool) -> std::io::Result<Bench
     for b in &bench.benchmark {
         let cases = parse_cases(&repo_root.join(&b.path));
         let (mut passed_sum, mut tok_s_sum, mut ms_sum) = (0.0f64, 0.0f64, 0.0f64);
+        let (mut turns_sum, mut calls_sum, mut wall_sum) = (0.0, 0.0, 0.0);
         let n = cases.len();
         for c in &cases {
+            if b.method == "research" {
+                let search = bench.search.as_ref().ok_or_else(|| std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput, format!("benchmark '{}' is method=research but no [bench.search]", b.name)))?;
+                let res = run_research_case(&client, &bench.model.base_url, &bench.model.model, &model_key,
+                    bench.model.temperature, bench.model.max_tokens, search, &c.prompt,
+                    b.max_turns.unwrap_or(4), b.fetch_bytes.unwrap_or(2_000_000), b.fetch_chars.unwrap_or(4000)).await;
+                match res {
+                    Ok((answer, model_ms, wall_ms, turns, calls)) => {
+                        ms_sum += model_ms as f64;
+                        wall_sum += wall_ms as f64;
+                        turns_sum += turns as f64;
+                        calls_sum += calls as f64;
+                        let scorer = b.scorer.as_deref().unwrap_or("contains");
+                        passed_sum += match scorer {
+                            "judge" => {
+                                let judge = bench.judge.as_ref().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("research '{}' scorer=judge but no [bench.judge]", b.name)))?;
+                                let rubric = c.rubric.clone().unwrap_or_else(|| "Rate the answer's quality.".into());
+                                let jp = format!("Question:\n{}\n\nAnswer:\n{}\n\nRubric: {}\nReply with ONLY JSON: {{\"score\": <0.0-1.0>}}.", c.prompt, answer, rubric);
+                                let (jout, _, _) = chat_complete(&client, &judge.base_url, &judge.model, &judge_key, None, &jp, 0.0, 64).await?;
+                                parse_judge_score(&jout).unwrap_or(0.0)
+                            }
+                            _ => if contains_pass(&answer, &c.expected) { 1.0 } else { 0.0 },
+                        };
+                    }
+                    Err(_) => { /* per-case fault: score 0, continue */ }
+                }
+                continue;
+            }
             let prompt = if b.method == "mcq" && !c.choices.is_empty() {
                 let opts: String = c.choices.iter().enumerate()
                     .map(|(i, ch)| format!("{}. {}", (b'A' + i as u8) as char, ch)).collect::<Vec<_>>().join("\n");
@@ -210,8 +297,11 @@ pub async fn run_bench(repo_root: &Path, _strict: bool) -> std::io::Result<Bench
         let mean_latency_ms = if n == 0 { 0.0 } else { ms_sum / n as f64 };
         let ok = n > 0 && score >= b.threshold
             && b.min_tokens_per_sec.map(|m| mean_tok_s >= m).unwrap_or(true);
+        let is_research = b.method == "research";
+        let mk = |sum: f64| if is_research && n > 0 { Some(sum / n as f64) } else { None };
         results.push(BenchResult { name: b.name.clone(), method: b.method.clone(), score,
-            threshold: b.threshold, n_cases: n, mean_tok_s, mean_latency_ms, ok });
+            threshold: b.threshold, n_cases: n, mean_tok_s, mean_latency_ms, ok,
+            mean_turns: mk(turns_sum), mean_tool_calls: mk(calls_sum), mean_wall_ms: mk(wall_sum) });
     }
     let ok_count = results.iter().filter(|r| r.ok).count();
     let overall = !results.is_empty() && ok_count == results.len();
@@ -320,10 +410,12 @@ pub fn format_results(results: &[SearchResult]) -> String {
 fn render_md(r: &BenchReport) -> String {
     let mut s = format!("# Benchmarks — {} / 100 — {} (model `{}`)\n\n", r.quality_score,
         if r.overall { "PASS" } else { "FAIL" }, r.model);
-    s.push_str("| benchmark | method | score | threshold | tok/s | latency ms | status |\n|---|---|---|---|---|---|---|\n");
+    s.push_str("| benchmark | method | score | threshold | tok/s | latency ms | turns | wall ms | status |\n|---|---|---|---|---|---|---|---|---|\n");
     for b in &r.benchmarks {
-        s.push_str(&format!("| {} | {} | {:.3} | {:.3} | {:.1} | {:.0} | {} |\n",
-            b.name, b.method, b.score, b.threshold, b.mean_tok_s, b.mean_latency_ms, if b.ok { "ok" } else { "FAIL" }));
+        let opt = |o: Option<f64>| o.map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into());
+        s.push_str(&format!("| {} | {} | {:.3} | {:.3} | {:.1} | {:.0} | {} | {} | {} |\n",
+            b.name, b.method, b.score, b.threshold, b.mean_tok_s, b.mean_latency_ms,
+            opt(b.mean_turns), opt(b.mean_wall_ms), if b.ok { "ok" } else { "FAIL" }));
     }
     let fails: Vec<&str> = r.benchmarks.iter().filter(|b| !b.ok).map(|b| b.name.as_str()).collect();
     if !fails.is_empty() { s.push_str(&format!("\n## Failing\n{}\n", fails.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n"))); }
@@ -470,6 +562,46 @@ mod tests {
         assert_eq!(format_results(&[]), "No results.");
         let f = format_results(&[SearchResult { title: "T".into(), url: "U".into(), snippet: "S".into() }]);
         assert!(f.contains("T") && f.contains("U") && f.contains("S"));
+    }
+
+    // Serve a sequence of canned bodies (one per accepted connection).
+    fn mock_seq(bodies: Vec<String>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for body in bodies {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 4096]; let _ = s.read(&mut b);
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{}", body.len(), body);
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn run_bench_research_tool_loop() {
+        let root = std::env::temp_dir().join(format!("kirby_research_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("benchmarks")).unwrap();
+        std::fs::write(root.join("benchmarks/r.jsonl"),
+            "{\"id\":\"1\",\"prompt\":\"capital of france\",\"expected\":[\"Paris\"]}\n").unwrap();
+        // model: turn 1 → web_search tool_call; turn 2 → final "Paris is the capital."
+        let tool_body = r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"capital of france\"}"}}]}}],"usage":{"completion_tokens":3}}"#.to_string();
+        let final_body = r#"{"choices":[{"message":{"content":"Paris is the capital."}}],"usage":{"completion_tokens":5}}"#.to_string();
+        let model_base = mock_seq(vec![tool_body, final_body]);
+        // searxng mock (one GET)
+        let sx_body = r#"{"results":[{"title":"France","url":"https://fr","content":"Paris is the capital of France."}]}"#.to_string();
+        let search_base = { let a = mock_seq(vec![sx_body]); a.trim_end_matches("/v1").to_string() };
+        std::fs::write(root.join("kirby.toml"), format!(
+            "[bench]\n[bench.model]\nbase_url=\"{model_base}\"\nmodel=\"m\"\n[bench.search]\nbase_url=\"{search_base}\"\nallow_hosts=[\"127.0.0.1\"]\n[[bench.benchmark]]\nname=\"r\"\npath=\"benchmarks/r.jsonl\"\nmethod=\"research\"\nscorer=\"contains\"\nthreshold=0.5\nmax_turns=4\n")).unwrap();
+        let rep = run_bench(&root, false).await.unwrap();
+        assert_eq!(rep.benchmarks.len(), 1);
+        assert!((rep.benchmarks[0].score - 1.0).abs() < 1e-9, "final answer contains Paris → pass");
+        assert_eq!(rep.benchmarks[0].mean_tool_calls, Some(1.0));
+        assert!(rep.benchmarks[0].mean_wall_ms.is_some());
     }
 
     #[test]

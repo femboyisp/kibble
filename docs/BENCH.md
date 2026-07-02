@@ -29,5 +29,28 @@ threshold = 0.7          # min score to pass; optional: min_tokens_per_sec, syst
 - **judge** — `{prompt, rubric}`; a judge model returns `{"score":0..1}` (1–5 auto-normalized).
 
 Add a benchmark = add a `[[bench.benchmark]]` + a `cases.jsonl`. Keys from env
-(`BENCH_API_KEY`/`OPENAI_API_KEY`, `JUDGE_API_KEY`). Web-research / tool-execution ("beat-Perplexity")
-benchmarks are a planned follow-up.
+(`BENCH_API_KEY`/`OPENAI_API_KEY`, `JUDGE_API_KEY`).
+
+## Web-research method (`method = "research"`)
+
+Runs a tool-execution loop — the model calls `web_search` / `fetch_page`, the harness executes them,
+and the **final** answer is scored (contains/judge) plus **turns / tool-calls / wall-time**.
+
+```toml
+[bench.search]
+# base_url = "http://localhost:8888"   # SearXNG (must enable `formats: [json]`); unset → DuckDuckGo scrape
+max_results = 5
+allow_hosts = ["127.0.0.1"]            # SSRF bypass for fetch_page (add trusted hosts)
+
+[[bench.benchmark]]
+name = "research"
+path = "benchmarks/research.jsonl"
+method = "research"
+scorer = "contains"     # score the final answer: contains | judge
+threshold = 0.6
+max_turns = 4
+```
+
+- `fetch_page` is **SSRF-guarded** (blocks loopback/private unless in `allow_hosts`) and byte-capped
+  (`fetch_bytes`, default 2 MB) + char-truncated (`fetch_chars`, default 4000).
+- Report shows `turns` and `wall ms` (end-to-end) alongside model-side `latency ms`.
