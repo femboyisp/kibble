@@ -21,6 +21,7 @@ mod fetch;
 mod extract;
 mod minhash;
 mod bench;
+mod soul;
 
 #[derive(Parser)]
 #[command(
