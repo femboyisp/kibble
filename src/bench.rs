@@ -102,15 +102,23 @@ pub struct BenchReport {
     pub overall: bool,
 }
 
-#[allow(clippy::too_many_arguments)] // mirrors the single OpenAI chat/completions request shape
-async fn chat_complete(
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn chat_turn(
     client: &reqwest::Client, base_url: &str, model: &str, key: &str,
-    system: Option<&str>, prompt: &str, temperature: f64, max_tokens: usize,
-) -> std::io::Result<(String, usize, u128)> {
-    let mut messages = Vec::new();
-    if let Some(s) = system { messages.push(serde_json::json!({"role":"system","content":s})); }
-    messages.push(serde_json::json!({"role":"user","content":prompt}));
-    let body = serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens});
+    messages: &[serde_json::Value], tools: Option<&serde_json::Value>,
+    temperature: f64, max_tokens: usize,
+) -> std::io::Result<(Option<String>, Vec<ToolCall>, usize, u128)> {
+    let mut body = serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens});
+    if let Some(t) = tools {
+        body["tools"] = t.clone();
+        body["tool_choice"] = serde_json::json!("auto");
+    }
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let start = Instant::now();
     let mut req = client.post(&url).header("content-type","application/json").body(body.to_string());
@@ -120,10 +128,33 @@ async fn chat_complete(
     let elapsed = start.elapsed().as_millis();
     let v: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bench json: {e}")))?;
-    let content = v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
+    let msg = &v["choices"][0]["message"];
+    let content = msg.get("content").and_then(|c| c.as_str()).filter(|s| !s.is_empty()).map(String::from);
+    let mut calls = Vec::new();
+    if let Some(tcs) = msg.get("tool_calls").and_then(|t| t.as_array()) {
+        for tc in tcs {
+            calls.push(ToolCall {
+                id: tc.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                name: tc["function"]["name"].as_str().unwrap_or("").to_string(),
+                arguments: tc["function"]["arguments"].as_str().unwrap_or("{}").to_string(),
+            });
+        }
+    }
     let tokens = v["usage"]["completion_tokens"].as_u64()
-        .unwrap_or_else(|| content.split_whitespace().count() as u64) as usize;
-    Ok((content, tokens, elapsed))
+        .unwrap_or_else(|| content.as_deref().unwrap_or("").split_whitespace().count() as u64) as usize;
+    Ok((content, calls, tokens, elapsed))
+}
+
+#[allow(clippy::too_many_arguments)] // mirrors the single OpenAI chat/completions request shape
+async fn chat_complete(
+    client: &reqwest::Client, base_url: &str, model: &str, key: &str,
+    system: Option<&str>, prompt: &str, temperature: f64, max_tokens: usize,
+) -> std::io::Result<(String, usize, u128)> {
+    let mut messages = Vec::new();
+    if let Some(s) = system { messages.push(serde_json::json!({"role":"system","content":s})); }
+    messages.push(serde_json::json!({"role":"user","content":prompt}));
+    let (content, _calls, tokens, ms) = chat_turn(client, base_url, model, key, &messages, None, temperature, max_tokens).await?;
+    Ok((content.unwrap_or_default(), tokens, ms))
 }
 
 fn env_key(names: &[&str]) -> String {
@@ -323,6 +354,32 @@ mod tests {
             }
         });
         format!("http://{addr}/v1")
+    }
+
+    fn mock_tool_call(n: usize) -> String {
+        // returns a response whose assistant message has one tool_call to web_search{"query":"x"}
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"x\"}"}}]}}],"usage":{"completion_tokens":3}}"#.to_string();
+        std::thread::spawn(move || { use std::io::{Read,Write}; for _ in 0..n { if let Ok((mut s,_))=listener.accept(){ let mut b=[0u8;2048]; let _=s.read(&mut b); let resp=format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body); let _=s.write_all(resp.as_bytes()); }}});
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn chat_turn_parses_tool_calls_and_content() {
+        let client = crate::net::build_client(None).unwrap();
+        // tool-call response
+        let base = mock_tool_call(1);
+        let msgs = vec![serde_json::json!({"role":"user","content":"hi"})];
+        let (content, calls, _t, _ms) = chat_turn(&client, &base, "m", "", &msgs, Some(&research_tools()), 0.0, 128).await.unwrap();
+        assert!(content.is_none());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "web_search");
+        assert!(calls[0].arguments.contains("query"));
+        // plain content response via chat_complete (delegates to chat_turn)
+        let base2 = mock_openai("Paris.", 1);
+        let (ans, _tok, _ms) = chat_complete(&client, &base2, "m", "", None, "capital?", 0.0, 64).await.unwrap();
+        assert_eq!(ans, "Paris.");
     }
 
     #[tokio::test]
