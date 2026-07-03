@@ -3,6 +3,7 @@
 use crate::config::AskConfig;
 use std::collections::HashMap;
 use std::io;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 /// A retrieved passage, numbered across all search rounds.
@@ -17,36 +18,26 @@ pub struct Passage {
 
 /// A cited source in the final answer.
 pub struct Source {
-    #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for citation display
     pub n: usize,
-    #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for citation display
     pub source: String,
-    #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for citation display
     pub title: String,
-    #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for citation display
     pub score: f32,
 }
 
 /// The result of an ask loop.
 pub enum Outcome {
     Answered {
-        #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for output
         answer: String,
-        #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for citation display
         sources: Vec<Source>,
-        #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for --verbose output
         retrieved: Vec<Passage>,
-        #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for --verbose output
         searches: usize,
     },
     NotFound {
-        #[allow(dead_code)] // surfaced to the CLI layer (not yet wired) for --verbose output
         searches: usize,
     },
 }
 
 /// The user's choice at the not-found prompt.
-#[allow(dead_code)]
 pub enum Choice {
     Provide,
     Detail,
@@ -63,7 +54,6 @@ pub trait Chat {
 }
 
 /// Real chat backend (the served LLM at `[ask].base_url`).
-#[allow(dead_code)]
 pub struct EndpointChat {
     client: reqwest::Client,
     base_url: String,
@@ -72,7 +62,6 @@ pub struct EndpointChat {
     temperature: f64,
     max_tokens: usize,
 }
-#[allow(dead_code)]
 impl EndpointChat {
     pub fn new(cfg: &AskConfig, proxy: Option<&str>) -> io::Result<Self> {
         let client = crate::net::build_client(proxy).map_err(|e| io::Error::other(e.to_string()))?;
@@ -139,7 +128,6 @@ pub fn cited_sources(cited: &[usize], registry: &[Passage]) -> Vec<Source> {
 }
 
 /// Parse the not-found prompt choice.
-#[allow(dead_code)]
 pub fn parse_choice(input: &str) -> Choice {
     match input.trim().to_lowercase().as_str() {
         "1" => Choice::Provide,
@@ -197,7 +185,6 @@ fn classify(content: Option<String>, registry: &[Passage], searches: usize) -> O
 
 /// Agentic grounded answer: seed a search, let the model search more (≤ max_rounds),
 /// then return a cited answer or NotFound.
-#[allow(dead_code)]
 pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, question: &str) -> io::Result<Outcome> {
     let tools = search_tool();
     let mut registry: Vec<Passage> = Vec::new();
@@ -242,7 +229,6 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
 }
 
 /// Ungrounded answer from general knowledge (for `--chance` / the not-found "try anyway" path).
-#[allow(dead_code)]
 pub async fn answer_ungrounded<C: Chat>(chat: &C, question: &str) -> io::Result<String> {
     let messages = vec![
         serde_json::json!({"role":"system","content":GENERAL_PROMPT}),
@@ -250,6 +236,128 @@ pub async fn answer_ungrounded<C: Chat>(chat: &C, question: &str) -> io::Result<
     ];
     let (content, _calls) = chat.turn(&messages, None).await?;
     Ok(content.unwrap_or_default())
+}
+
+fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize) {
+    if let Outcome::Answered { answer, sources, retrieved, .. } = out {
+        if json {
+            let arr: Vec<serde_json::Value> = sources.iter().map(|s| serde_json::json!({
+                "n": s.n, "source": s.source, "title": s.title, "score": s.score
+            })).collect();
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "answer": answer, "grounded": grounded, "sources": arr, "searches": searches
+            })).unwrap());
+            return;
+        }
+        println!("{answer}\n");
+        if !sources.is_empty() {
+            println!("Sources:");
+            for s in sources {
+                println!("  [{}] {}  \"{}\"  ({:.3})", s.n, s.source, s.title, s.score);
+            }
+        }
+        if show_context {
+            println!("\nRetrieved:");
+            for p in retrieved {
+                let snip: String = p.text.chars().take(100).collect();
+                println!("  [{}] {} — {}", p.n, p.source, snip.replace('\n', " "));
+            }
+        }
+        println!("\n({} source(s) · {searches} search(es))", sources.len());
+    }
+}
+
+fn read_line(prompt: &str) -> String {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut s = String::new();
+    let _ = std::io::stdin().read_line(&mut s);
+    s.trim().to_string()
+}
+
+async fn try_chance<C: Chat>(chat: &C, question: &str, json: bool) -> io::Result<()> {
+    let a = answer_ungrounded(chat, question).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "answer": a, "grounded": false, "not_found": true, "sources": []
+        })).unwrap());
+    } else {
+        println!("⚠ Not in your corpus — general knowledge (may be wrong):\n{a}");
+    }
+    Ok(())
+}
+
+fn print_not_found_options(json: bool, searches: usize) {
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "answer": serde_json::Value::Null, "grounded": false, "not_found": true, "searches": searches,
+            "suggestions": ["kirby index <path-or-url> then re-ask", "re-ask with more detail/keywords", "add --chance for a general-knowledge answer"]
+        })).unwrap());
+    } else {
+        println!("Searched the corpus ({searches}×) — nothing covers this. Options:");
+        println!("  • Add sources:  kirby index <path-or-url>   then re-ask");
+        println!("  • Be specific:  re-ask with more detail/keywords");
+        println!("  • Try anyway:   add --chance  (general knowledge; may be wrong, not grounded)");
+    }
+}
+
+pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool) -> io::Result<()> {
+    let mut cfg = crate::config::load_config(&repo_root.join("kirby.toml")).ask;
+    if let Some(k) = k { cfg.k = k; }
+    if cfg.base_url.is_empty() {
+        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
+    }
+    let proxy = crate::config::load_config(&repo_root.join("kirby.toml")).network.proxy;
+    let chat = EndpointChat::new(&cfg, proxy.as_deref())?;
+
+    let mut question = question.to_string();
+    loop {
+        let out = answer(&chat, repo_root, &cfg, &question).await?;
+        match &out {
+            Outcome::Answered { searches, .. } => {
+                print_answer(&out, true, json, show_context, *searches);
+                return Ok(());
+            }
+            Outcome::NotFound { searches } => {
+                if chance {
+                    return try_chance(&chat, &question, json).await;
+                }
+                if !std::io::stdin().is_terminal() || json {
+                    print_not_found_options(json, *searches);
+                    return Ok(());
+                }
+                // Interactive prompt.
+                println!("Couldn't find it in your corpus (searched {searches}×). What next?");
+                println!("  [1] provide a source (path or URL) to index & retry");
+                println!("  [2] add detail/keywords and retry");
+                println!("  [3] try anyway (general knowledge — may be wrong)");
+                println!("  [q] quit");
+                match parse_choice(&read_line("  > ")) {
+                    Choice::Provide => {
+                        let src = read_line("  path or URL: ");
+                        if src.starts_with("http://") || src.starts_with("https://") {
+                            if let Err(e) = crate::fetch::run_fetch(repo_root, &src, None).await {
+                                println!("  fetch failed: {e}");
+                            }
+                            crate::index::build_index(repo_root, None).await?;
+                        } else {
+                            crate::index::build_index(repo_root, Some(Path::new(&src))).await?;
+                        }
+                        // loop → retry answer with the enlarged index
+                    }
+                    Choice::Detail => {
+                        let more = read_line("  add detail: ");
+                        question = format!("{question} {more}");
+                    }
+                    Choice::Chance => return try_chance(&chat, &question, json).await,
+                    Choice::Quit | Choice::Unknown => {
+                        print_not_found_options(json, *searches);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

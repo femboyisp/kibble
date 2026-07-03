@@ -135,6 +135,23 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Answer a question grounded in the indexed corpus (agentic RAG, cited).
+    Ask {
+        /// The question.
+        query: String,
+        /// Passages retrieved per search (default [ask].k).
+        #[arg(long)]
+        k: Option<usize>,
+        /// Emit JSON instead of prose.
+        #[arg(long)]
+        json: bool,
+        /// If not found in the corpus, answer from general knowledge (flagged).
+        #[arg(long)]
+        chance: bool,
+        /// Also print every retrieved passage.
+        #[arg(long = "show-context")]
+        show_context: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -331,6 +348,9 @@ async fn main() {
                     println!("{:>2}. [{:.4}] {} — {}\n    {}", i + 1, h.score, h.chunk.source, h.chunk.title, snippet);
                 }
             }
+        }
+        Command::Ask { query, k, json, chance, show_context } => {
+            ask::run(std::path::Path::new("."), &query, k, json, chance, show_context).await.expect("ask");
         }
     }
 }
