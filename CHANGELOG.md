@@ -5,6 +5,18 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Understand layer — embeddings, semantic dedup & leakage
+
+- New `kirby` embedding backend (`[understand.embed]`, OpenAI-compatible `/embeddings`) with a
+  content-hash **vector store/cache** (`data/embeddings/`, reused across `build`→`eval`) and a
+  hand-rolled **SimHash LSH** (random hyperplanes → cosine confirm → union-find). No new crate dep.
+- **Semantic dedup** in `build` (`[curate].semantic_dedup`, opt-in): collapses near-paraphrase
+  answers, keeping the longest; reported as `dropped_semantic_duplicates`.
+- **Semantic metrics** in `eval` (`[eval].semantic`, opt-in): `semantic_near_duplicate_rate` +
+  `semantic_leakage_rate`, gated (defaults 0.02 / 0.0 at cosine 0.90) into the score and `--strict`.
+- Backend: `llama-server --embedding` (nomic-embed-text, 768-dim) on hack-mini. Deterministic,
+  offline tests via a stub embedder. `docs/UNDERSTAND.md`.
+
 ## Soul / serving-artifact emitter — `kirby soul build`
 
 - **`kirby soul build [--soul] [--out]`** compiles a versioned `soul.toml` (persona + system prompt(s)

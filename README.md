@@ -179,6 +179,29 @@ Thresholds live under `[eval.thresholds]` (see `docs/EVAL.md`). On a real 59k-ro
 Active curation that *fixes* a failing dataset (dedup/filter/rebalance in `build`) and DPO/
 pretraining formats are the next steps.
 
+## Understand layer (embeddings)
+
+A dense-embedding backend (any OpenAI-compatible `/embeddings` endpoint) with a content-hash
+**vector store/cache** (`data/embeddings/`, reused across `build` → `eval`), plus a hand-rolled
+**SimHash LSH** for cosine near-duplicate search. No new crate dep. Two consumers, both **opt-in**
+and fail-soft (unconfigured/unreachable endpoint → skipped with a warning, `build`/`eval`
+unaffected):
+
+```toml
+[understand.embed]
+base_url = "http://hack-mini.lan:8090/v1"  # empty (default) = disabled
+model    = "nomic"
+```
+
+- `[curate].semantic_dedup` (default off) — collapses near-paraphrase answers, keeping the
+  longest; reported as `dropped_semantic_duplicates`.
+- `[eval].semantic` (default off) — adds `semantic_near_duplicate_rate` + `semantic_leakage_rate`,
+  gated into the score and `--strict`.
+
+Keys come from `EMBED_API_KEY` / `OPENAI_API_KEY` (env only, optional on a trusted LAN). See
+`docs/UNDERSTAND.md` for the full config, store format, and the recommended rollout (enable
+`[eval].semantic` first — read-only — then `[curate].semantic_dedup` once the numbers look right).
+
 ## Bench (model benchmarks)
 
 Where `eval` grades the *dataset*, `kirby bench` grades the *model*. Point it at any
