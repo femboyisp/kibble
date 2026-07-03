@@ -100,6 +100,7 @@ pub struct BuildStats {
     pub dropped_duplicates: usize,
     pub dropped_filtered: usize,
     pub dropped_near_duplicates: usize,
+    pub dropped_semantic_duplicates: usize,
 }
 
 fn write_split(path: &Path, clean_rows: &[Row], raw_rows: &[Row]) -> std::io::Result<usize> {
@@ -253,6 +254,20 @@ pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -
     CuratedSplits { train, valid, test, sources, dropped_duplicates, dropped_filtered, dropped_near_duplicates }
 }
 
+/// Embed `texts` and return indices to drop as semantic near-duplicates
+/// (keeps the longest text per cluster).
+pub async fn semantic_dedup_drop<E: crate::embed::Embedder>(
+    embedder: &E,
+    store_dir: &std::path::Path,
+    model: &str,
+    texts: &[String],
+    threshold: f64,
+    batch_size: usize,
+) -> std::io::Result<std::collections::HashSet<usize>> {
+    let vecs = crate::vectors::get_or_embed(embedder, store_dir, model, texts, batch_size).await?;
+    Ok(crate::simhash::sim_dup_drop_indices(&vecs, texts, threshold))
+}
+
 pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let cfg = load_config(&repo_root.join("kirby.toml"));
     let data_root = repo_root.join(&cfg.paths.data_root);
@@ -402,6 +417,38 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         }
     }
 
+    let mut dropped_semantic_duplicates = 0usize;
+    if cfg.curate.semantic_dedup && !cfg.understand.embed.base_url.is_empty() {
+        let texts: Vec<String> = all_rows.iter().map(|rm| answer_key(&rm.row, rm.raw)).collect();
+        let store_dir = repo_root.join(&cfg.understand.embed.store);
+        let proxy = cfg.network.proxy.as_deref();
+        match crate::embed::EndpointEmbedder::new(&cfg.understand.embed, proxy) {
+            Ok(embedder) => match semantic_dedup_drop(
+                &embedder,
+                &store_dir,
+                &cfg.understand.embed.model,
+                &texts,
+                cfg.curate.semantic_threshold,
+                cfg.understand.embed.batch_size,
+            )
+            .await
+            {
+                Ok(drop) => {
+                    dropped_semantic_duplicates = drop.len();
+                    let mut kept = Vec::with_capacity(all_rows.len() - drop.len());
+                    for (i, rm) in all_rows.into_iter().enumerate() {
+                        if !drop.contains(&i) {
+                            kept.push(rm);
+                        }
+                    }
+                    all_rows = kept;
+                }
+                Err(e) => eprintln!("kirby: semantic dedup skipped (embed failed): {e}"),
+            },
+            Err(e) => eprintln!("kirby: semantic dedup skipped (embed init failed): {e}"),
+        }
+    }
+
     let curated = curate_split(all_rows, &cfg.curate);
 
     let ds_dir = dataset_dir.clone();
@@ -443,6 +490,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         "dropped_duplicates": curated.dropped_duplicates,
         "dropped_filtered": curated.dropped_filtered,
         "dropped_near_duplicates": curated.dropped_near_duplicates,
+        "dropped_semantic_duplicates": dropped_semantic_duplicates,
         "sources": sources_json,
     });
     std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
@@ -450,7 +498,8 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents,
                     sources: curated.sources, dropped_duplicates: curated.dropped_duplicates,
                     dropped_filtered: curated.dropped_filtered,
-                    dropped_near_duplicates: curated.dropped_near_duplicates })
+                    dropped_near_duplicates: curated.dropped_near_duplicates,
+                    dropped_semantic_duplicates })
 }
 
 fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()> {
@@ -902,7 +951,7 @@ name = \"repo\"
 
     #[test]
     fn curate_near_dedup_collapses_paraphrases() {
-        let base = crate::config::CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 5, near_dedup: true, near_dedup_threshold: 0.6, shingle_size: 5 };
+        let base = crate::config::CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 5, near_dedup: true, near_dedup_threshold: 0.6, shingle_size: 5, semantic_dedup: false, semantic_threshold: 0.90 };
         let rows = vec![
             rwm("the quick brown fox jumps over the lazy dog in the meadow at dawn each morning", "d1", "s", false),
             rwm("the quick brown fox jumps over the lazy dog in the meadow at dusk each morning", "d2", "s", false),
@@ -922,6 +971,35 @@ name = \"repo\"
         let c2 = curate_split(rows2, &off);
         assert_eq!(c2.dropped_near_duplicates, 0);
         assert_eq!(c2.train.clean.len()+c2.valid.clean.len()+c2.test.clean.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn semantic_dedup_drop_collapses_same_topic() {
+        use crate::embed::Embedder;
+        // Vector depends only on the first word -> same first word => identical vector.
+        struct FirstWord;
+        impl Embedder for FirstWord {
+            async fn embed_batch(&self, texts: &[String]) -> std::io::Result<Vec<Vec<f32>>> {
+                Ok(texts.iter().map(|t| {
+                    let w = t.split_whitespace().next().unwrap_or("");
+                    let mut h: u64 = 0xcbf29ce484222325;
+                    for b in w.bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
+                    (0..8).map(|i| ((h >> (i * 8)) & 0xff) as f32).collect()
+                }).collect())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("kirby_semdedup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let texts = vec![
+            "apple pie recipe".to_string(),       // idx 0  (first word "apple")
+            "apple orchard tour today".to_string(), // idx 1  (first word "apple", longer)
+            "banana bread".to_string(),           // idx 2  (first word "banana")
+        ];
+        let drop = semantic_dedup_drop(&FirstWord, &dir, "m", &texts, 0.99, 64).await.unwrap();
+        assert!(drop.contains(&0));      // collapsed with idx 1
+        assert!(!drop.contains(&1));     // longest "apple" text kept
+        assert!(!drop.contains(&2));     // distinct topic survives
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn mkrow2(user: &str, assistant: &str) -> Row {
