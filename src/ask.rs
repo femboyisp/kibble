@@ -179,9 +179,8 @@ async fn run_search(repo_root: &Path, cfg: &AskConfig, query: &str, registry: &m
             seen.insert(key, n);
             n
         };
-        if let Some(p) = registry.iter().find(|p| p.n == n) {
-            block.push(format!("[{}] {} ({})\n{}", p.n, p.title, p.source, p.text));
-        }
+        let p = &registry[n - 1];
+        block.push(format!("[{}] {} ({})\n{}", p.n, p.title, p.source, p.text));
     }
     Ok(if block.is_empty() { "(no relevant passages found)".to_string() } else { block.join("\n\n") })
 }
@@ -212,13 +211,16 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
         serde_json::json!({"role":"user","content":format!("Question: {question}\n\nRetrieved passages:\n{seed}")}),
     ];
 
-    loop {
-        let allow_tools = searches < cfg.max_rounds;
+    // Bound total chat turns by max_rounds so the loop always terminates even if the
+    // model emits parallel or unknown tool calls. The final turn is offered no tools,
+    // forcing a textual answer.
+    let max_turns = cfg.max_rounds.max(1);
+    for turn in 0..max_turns {
+        let allow_tools = turn + 1 < max_turns;
         let (content, calls) = chat.turn(&messages, if allow_tools { Some(&tools) } else { None }).await?;
-        if calls.is_empty() || !allow_tools {
+        if calls.is_empty() {
             return Ok(classify(content, &registry, searches));
         }
-        // Record the assistant's tool-call message, then execute each search_corpus.
         messages.push(serde_json::json!({"role":"assistant","content":content,"tool_calls":
             calls.iter().map(|c| serde_json::json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>()}));
         for c in &calls {
@@ -234,6 +236,9 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
             messages.push(serde_json::json!({"role":"tool","tool_call_id":c.id,"content":result}));
         }
     }
+    // The final turn is offered no tools, so it returns via the calls.is_empty() path
+    // above; this trailing return only satisfies the type checker.
+    Ok(Outcome::NotFound { searches })
 }
 
 /// Ungrounded answer from general knowledge (for `--chance` / the not-found "try anyway" path).
