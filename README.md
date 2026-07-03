@@ -7,7 +7,7 @@
 **A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-178%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-229%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -184,6 +184,29 @@ Thresholds live under `[eval.thresholds]` (see `docs/EVAL.md`). On a real 59k-ro
 Active curation that *fixes* a failing dataset (dedup/filter/rebalance in `build`) and DPO/
 pretraining formats are the next steps.
 
+## Understand layer (embeddings)
+
+A dense-embedding backend (any OpenAI-compatible `/embeddings` endpoint) with a content-hash
+**vector store/cache** (`data/embeddings/`, reused across `build` → `eval`), plus a hand-rolled
+**SimHash LSH** for cosine near-duplicate search. No new crate dep. Two consumers, both **opt-in**
+and fail-soft (unconfigured/unreachable endpoint → skipped with a warning, `build`/`eval`
+unaffected):
+
+```toml
+[understand.embed]
+base_url = "http://hack-mini.lan:8090/v1"  # empty (default) = disabled
+model    = "nomic"
+```
+
+- `[curate].semantic_dedup` (default off) — collapses near-paraphrase answers, keeping the
+  longest; reported as `dropped_semantic_duplicates`.
+- `[eval].semantic` (default off) — adds `semantic_near_duplicate_rate` + `semantic_leakage_rate`,
+  gated into the score and `--strict`.
+
+Keys come from `EMBED_API_KEY` / `OPENAI_API_KEY` (env only, optional on a trusted LAN). See
+`docs/UNDERSTAND.md` for the full config, store format, and the recommended rollout (enable
+`[eval].semantic` first — read-only — then `[curate].semantic_dedup` once the numbers look right).
+
 ## Bench (model benchmarks)
 
 Where `eval` grades the *dataset*, `kirby bench` grades the *model*. Point it at any
@@ -247,8 +270,9 @@ after stripping — then normalizes whitespace.
 `kirby` is a **consume-anything** ingestion & dataset platform built as a layered stack
 (discover → acquire → extract → understand → curate → retrieve → tune). **Shipped:** acquisition
 (`fetch`/`serve` + handlers incl. git/HuggingFace/Dropbox/Drive/MediaFire/gofile/mega), the
-full extractor (`extract`: OCR / transcription / PDF / video / office), and `build`/`pack`/`eval`.
-**Next:** discovery + crawl, embeddings + smarter auto-classify, a tunable training mix, RAG
+full extractor (`extract`: OCR / transcription / PDF / video / office), `build`/`pack`/`eval`, and
+the `understand` layer (embeddings + semantic dedup/leakage).
+**Next:** embedding-based auto-classify/clustering, a tunable training mix, RAG
 (text + visual), and an auto-tune harness with observability. See `CHANGELOG.md` and the design
 specs for the layered roadmap.
 
@@ -256,7 +280,7 @@ specs for the layered roadmap.
 
 <img src="assets/maxim-tomato.png" alt="Maxim Tomato" width="90" align="right">
 
-A Maxim Tomato keeps kirby at full health — **148 tests**, all offline (localhost mocks + stub
+A Maxim Tomato keeps kirby at full health — **229 tests**, all offline (localhost mocks + stub
 binaries, no real network/tools), clippy clean:
 
 ```bash

@@ -2,7 +2,9 @@ use clap::{Parser, Subcommand};
 
 mod caps;
 mod dotenv;
+mod embed;
 mod mega;
+mod vectors;
 mod serve;
 mod eval;
 mod web;
@@ -21,6 +23,7 @@ mod pack;
 mod fetch;
 mod extract;
 mod minhash;
+mod simhash;
 mod bench;
 mod soul;
 mod mcp;
@@ -177,9 +180,10 @@ async fn main() {
         Command::Build => {
             let stats = build::run_build(std::path::Path::new(".")).await.expect("build");
             println!(
-                "Build complete: {} docs -> train {} / valid {} / test {} (dropped {} dup, {} near-dup, {} filtered)",
+                "Build complete: {} docs -> train {} / valid {} / test {} (dropped {} dup, {} near-dup, {} semantic, {} filtered)",
                 stats.total_documents, stats.train, stats.valid, stats.test,
-                stats.dropped_duplicates, stats.dropped_near_duplicates, stats.dropped_filtered
+                stats.dropped_duplicates, stats.dropped_near_duplicates,
+                stats.dropped_semantic_duplicates, stats.dropped_filtered
             );
             for (name, t, v, te) in &stats.sources {
                 println!("  source {name}: train {t} / valid {v} / test {te}");
@@ -189,7 +193,7 @@ async fn main() {
             pack::run_pack(std::path::Path::new(".")).expect("pack");
         }
         Command::Eval { strict } => {
-            let r = eval::run_eval(std::path::Path::new("."), strict).expect("eval");
+            let r = eval::run_eval(std::path::Path::new("."), strict).await.expect("eval");
             println!(
                 "Dataset quality: {}/100 — {} ({} rows · dup {:.1}% · leakage {:.1}% · short {:.1}%)",
                 r.quality_score, if r.overall { "PASS" } else { "FAIL" },

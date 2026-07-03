@@ -38,6 +38,7 @@ fn default_true() -> bool { true }
 fn default_min_answer_chars() -> usize { 20 }
 fn default_near_threshold() -> f64 { 0.85 }
 fn default_shingle_size() -> usize { 5 }
+fn d_sem_threshold() -> f64 { 0.90 }
 
 #[derive(Debug, Deserialize)]
 pub struct CurateConfig {
@@ -49,11 +50,35 @@ pub struct CurateConfig {
     #[serde(default)] pub near_dedup: bool,
     #[serde(default = "default_near_threshold")] pub near_dedup_threshold: f64,
     #[serde(default = "default_shingle_size")] pub shingle_size: usize,
+    #[serde(default)] pub semantic_dedup: bool,
+    #[serde(default = "d_sem_threshold")] pub semantic_threshold: f64,
 }
 impl Default for CurateConfig {
     fn default() -> Self {
-        CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20, near_dedup: false, near_dedup_threshold: 0.85, shingle_size: 5 }
+        CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20, near_dedup: false, near_dedup_threshold: 0.85, shingle_size: 5, semantic_dedup: false, semantic_threshold: 0.90 }
     }
+}
+
+fn d_embed_model() -> String { "nomic".into() }
+fn d_embed_batch() -> usize { 64 }
+fn d_embed_store() -> String { "data/embeddings".into() }
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct EmbedConfig {
+    #[serde(default)] pub base_url: String,
+    #[serde(default = "d_embed_model")] pub model: String,
+    #[serde(default = "d_embed_batch")] pub batch_size: usize,
+    #[serde(default = "d_embed_store")] pub store: String,
+}
+impl Default for EmbedConfig {
+    fn default() -> Self {
+        EmbedConfig { base_url: String::new(), model: d_embed_model(), batch_size: d_embed_batch(), store: d_embed_store() }
+    }
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+pub struct UnderstandConfig {
+    #[serde(default)] pub embed: EmbedConfig,
 }
 
 fn default_pack_name() -> String { "bundle".to_string() }
@@ -106,6 +131,9 @@ fn d_max_near_dup() -> f64 { 0.02 }
 fn d_max_near_leak() -> f64 { 0.0 }
 fn d_near_threshold() -> f64 { 0.85 }
 fn d_near_shingle() -> usize { 5 }
+fn d_max_sem_leak() -> f64 { 0.0 }
+fn d_max_sem_dup() -> f64 { 0.02 }
+fn d_sem_eval_threshold() -> f64 { 0.90 }
 
 #[derive(Debug, Deserialize)]
 pub struct EvalThresholds {
@@ -122,6 +150,9 @@ pub struct EvalThresholds {
     #[serde(default = "d_max_near_leak")] pub max_near_leakage_rate: f64,
     #[serde(default = "d_near_threshold")] pub near_dup_threshold: f64,
     #[serde(default = "d_near_shingle")] pub near_shingle_size: usize,
+    #[serde(default = "d_max_sem_leak")] pub max_semantic_leakage_rate: f64,
+    #[serde(default = "d_max_sem_dup")] pub max_semantic_near_dup_rate: f64,
+    #[serde(default = "d_sem_eval_threshold")] pub semantic_threshold: f64,
 }
 impl Default for EvalThresholds {
     fn default() -> Self {
@@ -131,6 +162,9 @@ impl Default for EvalThresholds {
             max_source_share: d_max_source_share(), min_distinct2: d_min_distinct2(), short_char_min: d_short_char_min(),
             max_near_duplicate_rate: d_max_near_dup(), max_near_leakage_rate: d_max_near_leak(),
             near_dup_threshold: d_near_threshold(), near_shingle_size: d_near_shingle(),
+            max_semantic_leakage_rate: d_max_sem_leak(),
+            max_semantic_near_dup_rate: d_max_sem_dup(),
+            semantic_threshold: d_sem_eval_threshold(),
         }
     }
 }
@@ -142,10 +176,11 @@ pub struct EvalConfig {
     #[serde(default = "default_eval_method")] pub method: String,
     #[serde(default)] pub thresholds: EvalThresholds,
     #[serde(default)] pub near_dup: bool,
+    #[serde(default)] pub semantic: bool,
 }
 impl Default for EvalConfig {
     fn default() -> Self {
-        EvalConfig { dataset_dir: None, out: default_eval_out(), method: default_eval_method(), thresholds: EvalThresholds::default(), near_dup: false }
+        EvalConfig { dataset_dir: None, out: default_eval_out(), method: default_eval_method(), thresholds: EvalThresholds::default(), near_dup: false, semantic: false }
     }
 }
 
@@ -420,6 +455,8 @@ pub struct KirbyConfig {
     pub bench: Option<BenchConfig>,
     #[serde(default)]
     pub crawl: CrawlConfig,
+    #[serde(default)]
+    pub understand: UnderstandConfig,
 }
 
 #[derive(Debug, PartialEq)]

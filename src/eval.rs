@@ -171,13 +171,34 @@ pub struct QualityReport {
     pub overall: bool,
     pub near_duplicate_rate: Option<f64>,
     pub near_leakage_rate: Option<f64>,
+    pub semantic_near_duplicate_rate: Option<f64>,
+    pub semantic_leakage_rate: Option<f64>,
 }
 
 fn clone_rows(rows: &[Row]) -> Vec<Row> {
     rows.iter().map(|r| Row { user: r.user.clone(), assistant: r.assistant.clone() }).collect()
 }
 
-pub fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<QualityReport> {
+/// (semantic_near_duplicate_rate over train, semantic_leakage_rate of held vs train).
+pub async fn semantic_rates<E: crate::embed::Embedder>(
+    embedder: &E,
+    store_dir: &std::path::Path,
+    model: &str,
+    train_keys: &[String],
+    held_keys: &[String],
+    threshold: f64,
+    batch_size: usize,
+) -> std::io::Result<(f64, f64)> {
+    let train_vecs = crate::vectors::get_or_embed(embedder, store_dir, model, train_keys, batch_size).await?;
+    let nd = crate::simhash::sim_dup_drop_indices(&train_vecs, train_keys, threshold).len() as f64
+        / train_keys.len().max(1) as f64;
+    let held_vecs = crate::vectors::get_or_embed(embedder, store_dir, model, held_keys, batch_size).await?;
+    let nl = crate::simhash::sim_match_count(&train_vecs, &held_vecs, threshold) as f64
+        / held_keys.len().max(1) as f64;
+    Ok((nd, nl))
+}
+
+pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<QualityReport> {
     let cfg = load_config(&repo_root.join("kirby.toml"));
     let eval: EvalConfig = cfg.eval.unwrap_or_default();
     if eval.method != "sft" {
@@ -219,9 +240,15 @@ pub fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<QualityRepor
     if let Some(s) = share {
         metrics.push(MetricStatus { name: "max_source_share".into(), value: s, threshold: t.max_source_share, ok: s <= t.max_source_share });
     }
+    let (train_keys, held_keys): (Vec<String>, Vec<String>) = if eval.near_dup || eval.semantic {
+        (
+            train.rows.iter().map(|r| norm_key(&r.assistant)).collect(),
+            held.iter().map(|r| norm_key(&r.assistant)).collect(),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let (near_duplicate_rate, near_leakage_rate) = if eval.near_dup {
-        let train_keys: Vec<String> = train.rows.iter().map(|r| norm_key(&r.assistant)).collect();
-        let held_keys: Vec<String> = held.iter().map(|r| norm_key(&r.assistant)).collect();
         let nd = if train_keys.is_empty() { 0.0 } else {
             crate::minhash::near_dup_drop_indices(&train_keys, t.near_dup_threshold, t.near_shingle_size).len() as f64 / train_keys.len() as f64
         };
@@ -231,6 +258,41 @@ pub fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<QualityRepor
         metrics.push(MetricStatus { name: "near_duplicate_rate".into(), value: nd, threshold: t.max_near_duplicate_rate, ok: nd <= t.max_near_duplicate_rate });
         metrics.push(MetricStatus { name: "near_leakage_rate".into(), value: nl, threshold: t.max_near_leakage_rate, ok: nl <= t.max_near_leakage_rate });
         (Some(nd), Some(nl))
+    } else {
+        (None, None)
+    };
+    let (semantic_near_duplicate_rate, semantic_leakage_rate) = if eval.semantic
+        && !cfg.understand.embed.base_url.is_empty()
+    {
+        let store_dir = repo_root.join(&cfg.understand.embed.store);
+        let proxy = cfg.network.proxy.as_deref();
+        match crate::embed::EndpointEmbedder::new(&cfg.understand.embed, proxy) {
+            Ok(embedder) => match semantic_rates(
+                &embedder,
+                &store_dir,
+                &cfg.understand.embed.model,
+                &train_keys,
+                &held_keys,
+                t.semantic_threshold,
+                cfg.understand.embed.batch_size,
+            )
+            .await
+            {
+                Ok((nd, nl)) => {
+                    metrics.push(MetricStatus { name: "semantic_near_duplicate_rate".into(), value: nd, threshold: t.max_semantic_near_dup_rate, ok: nd <= t.max_semantic_near_dup_rate });
+                    metrics.push(MetricStatus { name: "semantic_leakage_rate".into(), value: nl, threshold: t.max_semantic_leakage_rate, ok: nl <= t.max_semantic_leakage_rate });
+                    (Some(nd), Some(nl))
+                }
+                Err(e) => {
+                    eprintln!("kirby: semantic eval skipped (embed failed): {e}");
+                    (None, None)
+                }
+            },
+            Err(e) => {
+                eprintln!("kirby: semantic eval skipped (embed init failed): {e}");
+                (None, None)
+            }
+        }
     } else {
         (None, None)
     };
@@ -245,6 +307,7 @@ pub fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<QualityRepor
         max_source_share: share, length_min: ls.min, length_median: ls.median, length_p90: ls.p90,
         length_max: ls.max, long_count: ls.long_count, metrics, quality_score, overall,
         near_duplicate_rate, near_leakage_rate,
+        semantic_near_duplicate_rate, semantic_leakage_rate,
     };
 
     let out_dir = repo_root.join(&eval.out);
@@ -273,6 +336,9 @@ fn render_md(r: &QualityReport) -> String {
         r.length_min, r.length_median, r.length_p90, r.length_max, MAX_CHUNK_CHARS, r.long_count));
     if let (Some(nd), Some(nl)) = (r.near_duplicate_rate, r.near_leakage_rate) {
         s.push_str(&format!("\nnear-dup: duplicate {nd:.4} · leakage {nl:.4}\n"));
+    }
+    if let (Some(nd), Some(nl)) = (r.semantic_near_duplicate_rate, r.semantic_leakage_rate) {
+        s.push_str(&format!("\nsemantic: duplicate {nd:.4} · leakage {nl:.4}\n"));
     }
     s
 }
@@ -370,6 +436,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn semantic_rates_flags_leakage() {
+        use crate::embed::Embedder;
+        struct FirstWord;
+        impl Embedder for FirstWord {
+            async fn embed_batch(&self, texts: &[String]) -> std::io::Result<Vec<Vec<f32>>> {
+                Ok(texts.iter().map(|t| {
+                    let w = t.split_whitespace().next().unwrap_or("");
+                    let mut h: u64 = 0xcbf29ce484222325;
+                    for b in w.bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
+                    (0..8).map(|i| ((h >> (i * 8)) & 0xff) as f32).collect()
+                }).collect())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("kirby_semeval_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let train = vec!["apple pie".to_string(), "banana bread".to_string()];
+        let held = vec!["apple orchard".to_string(), "cherry cake".to_string()]; // "apple" leaks
+        let (nd, nl) = semantic_rates(&FirstWord, &dir, "m", &train, &held, 0.99, 64).await.unwrap();
+        assert_eq!(nd, 0.0);       // train has no internal dup
+        assert_eq!(nl, 0.5);       // 1 of 2 held rows matches a train row
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
     async fn run_eval_near_dup_flags_leakage() {
         let base = std::env::temp_dir().join(format!("kirby_neval_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -385,18 +475,18 @@ mod tests {
         std::fs::write(base.join("kirby.toml"),
             "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n[eval]\nnear_dup=true\n[eval.thresholds]\nnear_dup_threshold=0.6\n").unwrap();
 
-        let rep = run_eval(&base, false).unwrap();
+        let rep = run_eval(&base, false).await.unwrap();
         assert!(rep.near_leakage_rate.unwrap() > 0.0, "valid paraphrase should near-leak");
         assert!(!rep.overall, "near-leakage (max 0.0) should FAIL");
 
         // near_dup off → fields absent, and this dataset (exact-clean) PASSes near-dup-wise
         std::fs::write(base.join("kirby.toml"), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
-        let rep2 = run_eval(&base, false).unwrap();
+        let rep2 = run_eval(&base, false).await.unwrap();
         assert!(rep2.near_leakage_rate.is_none());
     }
 
-    #[test]
-    fn q_run_eval_passes_clean_fails_leaky() {
+    #[tokio::test]
+    async fn q_run_eval_passes_clean_fails_leaky() {
         let base = std::env::temp_dir().join(format!("kirby_re_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let ds = base.join("data/datasets/unsloth");
@@ -416,14 +506,37 @@ mod tests {
         write_split(&ds, "test.jsonl", &[]);
         std::fs::write(base.join("kirby.toml"), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
 
-        let rep = run_eval(&base, false).unwrap();
+        let rep = run_eval(&base, false).await.unwrap();
         assert!(rep.overall, "clean dataset should PASS (score {})", rep.quality_score);
         assert!(base.join("eval/report/report.json").is_file());
         assert!(base.join("eval/report/report.md").is_file());
 
         write_split(&ds, "valid.jsonl", &[(tr[0].0, tr[0].1)]); // leak a train answer into valid
-        let rep2 = run_eval(&base, false).unwrap();
+        let rep2 = run_eval(&base, false).await.unwrap();
         assert!(!rep2.overall, "leakage should FAIL");
         assert!(rep2.leakage_rate > 0.0);
+    }
+
+    #[tokio::test]
+    async fn run_eval_semantic_failsoft_on_unreachable_endpoint() {
+        let base = std::env::temp_dir().join(format!("kirby_semfs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ds = base.join("data/datasets/unsloth");
+        std::fs::create_dir_all(&ds).unwrap();
+        write_split(&ds, "train.jsonl", &[("q0", "a small distinct training answer"), ("q1", "another distinct training answer")]);
+        write_split(&ds, "valid.jsonl", &[("q2", "a fresh held-out answer")]);
+        write_split(&ds, "test.jsonl", &[]);
+        std::fs::write(
+            base.join("kirby.toml"),
+            "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n[eval]\nsemantic=true\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n",
+        )
+        .unwrap();
+
+        let rep = run_eval(&base, false).await.unwrap();
+        assert!(rep.semantic_near_duplicate_rate.is_none(), "unreachable embed endpoint should fail soft, not error");
+        assert!(rep.semantic_leakage_rate.is_none());
+        assert!(rep.total_rows > 0, "eval should still complete and produce a report");
+
+        std::fs::remove_dir_all(&base).ok();
     }
 }
