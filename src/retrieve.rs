@@ -10,7 +10,6 @@ use std::io;
 use std::path::Path;
 
 /// One search result.
-#[allow(dead_code)] // not yet wired into the CLI (a `kirby search` command is future work)
 pub struct Hit {
     pub score: f32,
     pub chunk: Chunk,
@@ -18,7 +17,6 @@ pub struct Hit {
 
 /// Reciprocal Rank Fusion. Each `rankings[r]` is chunk indices best-first.
 /// `fused(c) = Σ_r 1/(rrf_k + rank_r(c))`; returns top-`k` (idx, score) desc.
-#[allow(dead_code)] // not yet wired into the CLI
 pub fn rrf_fuse(rankings: &[Vec<usize>], rrf_k: f32, k: usize) -> Vec<(usize, f32)> {
     let mut fused: HashMap<usize, f32> = HashMap::new();
     for ranking in rankings {
@@ -35,7 +33,6 @@ pub fn rrf_fuse(rankings: &[Vec<usize>], rrf_k: f32, k: usize) -> Vec<(usize, f3
 }
 
 /// Chunk indices ordered by cosine similarity of their vectors to the query.
-#[allow(dead_code)] // not yet wired into the CLI
 pub async fn semantic_ranks<E: Embedder>(
     embedder: &E,
     store: &Path,
@@ -54,7 +51,6 @@ pub async fn semantic_ranks<E: Embedder>(
     Ok(sims.into_iter().map(|(i, _)| i).collect())
 }
 
-#[allow(dead_code)] // not yet wired into the CLI
 fn load_index(dir: &Path) -> io::Result<(Vec<Chunk>, Bm25Index, serde_json::Value)> {
     let chunks_path = dir.join("chunks.jsonl");
     if !chunks_path.is_file() {

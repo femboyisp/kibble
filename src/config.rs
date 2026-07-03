@@ -387,7 +387,6 @@ fn d_chunk_chars() -> usize { 800 }
 fn d_rrf_k() -> f32 { 60.0 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[allow(dead_code)]
 pub struct IndexConfig {
     #[serde(default = "d_index_dir")] pub dir: String,
     #[serde(default = "d_index_sources")] pub sources: Vec<String>,
@@ -479,7 +478,6 @@ pub struct KirbyConfig {
     #[serde(default)]
     pub understand: UnderstandConfig,
     #[serde(default)]
-    #[allow(dead_code)]
     pub index: IndexConfig,
 }
 

@@ -135,5 +135,6 @@ to exercise the store, SimHash, or the `build`/`eval` wiring.
 The vector store and embedder are deliberately generic so the same infrastructure can support,
 without changes to the store format:
 
-- `kirby search` / retrieval-augmented generation (RAG) over the corpus.
+- `kirby ask` — retrieval-augmented generation (RAG) answer synthesis on top of `kirby search`
+  (which now ships — see `docs/RETRIEVE.md`) — plus web-augmentation of retrieval.
 - Clustering / auto-classification of documents using the cached embeddings.
