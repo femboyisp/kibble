@@ -22,6 +22,7 @@ mod pack;
 mod fetch;
 mod extract;
 mod minhash;
+mod simhash;
 mod bench;
 mod soul;
 mod mcp;
