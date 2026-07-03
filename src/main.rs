@@ -29,6 +29,7 @@ mod bench;
 mod soul;
 mod mcp;
 mod crawl;
+mod index;
 
 #[derive(Parser)]
 #[command(

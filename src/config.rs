@@ -379,6 +379,27 @@ impl Default for CrawlConfig {
     }
 }
 
+fn d_index_dir() -> String { "data/index".into() }
+fn d_index_sources() -> Vec<String> {
+    vec!["data/raw".into(), "data/ingest".into(), "data/extracted".into()]
+}
+fn d_chunk_chars() -> usize { 800 }
+fn d_rrf_k() -> f32 { 60.0 }
+
+#[derive(Debug, Deserialize, Clone)]
+#[allow(dead_code)]
+pub struct IndexConfig {
+    #[serde(default = "d_index_dir")] pub dir: String,
+    #[serde(default = "d_index_sources")] pub sources: Vec<String>,
+    #[serde(default = "d_chunk_chars")] pub chunk_chars: usize,
+    #[serde(default = "d_rrf_k")] pub rrf_k: f32,
+}
+impl Default for IndexConfig {
+    fn default() -> Self {
+        IndexConfig { dir: d_index_dir(), sources: d_index_sources(), chunk_chars: d_chunk_chars(), rrf_k: d_rrf_k() }
+    }
+}
+
 fn default_bench_out() -> String { "bench/report".to_string() }
 fn default_bench_temp() -> f64 { 0.0 }
 fn default_bench_max_tokens() -> usize { 512 }
@@ -457,6 +478,9 @@ pub struct KirbyConfig {
     pub crawl: CrawlConfig,
     #[serde(default)]
     pub understand: UnderstandConfig,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub index: IndexConfig,
 }
 
 #[derive(Debug, PartialEq)]
