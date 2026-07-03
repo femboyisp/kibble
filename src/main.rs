@@ -32,6 +32,7 @@ mod mcp;
 mod crawl;
 mod index;
 mod retrieve;
+mod ask;
 
 #[derive(Parser)]
 #[command(
