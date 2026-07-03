@@ -63,9 +63,6 @@ fn d_embed_model() -> String { "nomic".into() }
 fn d_embed_batch() -> usize { 64 }
 fn d_embed_store() -> String { "data/embeddings".into() }
 
-// Fields are not yet read outside tests: wired up by the `understand`
-// feature's later tasks (embedder construction, semantic dedup/leakage).
-#[allow(dead_code)]
 #[derive(Debug, Deserialize, Clone)]
 pub struct EmbedConfig {
     #[serde(default)] pub base_url: String,
@@ -79,7 +76,6 @@ impl Default for EmbedConfig {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Deserialize, Default, Clone)]
 pub struct UnderstandConfig {
     #[serde(default)] pub embed: EmbedConfig,
@@ -135,6 +131,9 @@ fn d_max_near_dup() -> f64 { 0.02 }
 fn d_max_near_leak() -> f64 { 0.0 }
 fn d_near_threshold() -> f64 { 0.85 }
 fn d_near_shingle() -> usize { 5 }
+fn d_max_sem_leak() -> f64 { 0.0 }
+fn d_max_sem_dup() -> f64 { 0.02 }
+fn d_sem_eval_threshold() -> f64 { 0.90 }
 
 #[derive(Debug, Deserialize)]
 pub struct EvalThresholds {
@@ -151,6 +150,9 @@ pub struct EvalThresholds {
     #[serde(default = "d_max_near_leak")] pub max_near_leakage_rate: f64,
     #[serde(default = "d_near_threshold")] pub near_dup_threshold: f64,
     #[serde(default = "d_near_shingle")] pub near_shingle_size: usize,
+    #[serde(default = "d_max_sem_leak")] pub max_semantic_leakage_rate: f64,
+    #[serde(default = "d_max_sem_dup")] pub max_semantic_near_dup_rate: f64,
+    #[serde(default = "d_sem_eval_threshold")] pub semantic_threshold: f64,
 }
 impl Default for EvalThresholds {
     fn default() -> Self {
@@ -160,6 +162,9 @@ impl Default for EvalThresholds {
             max_source_share: d_max_source_share(), min_distinct2: d_min_distinct2(), short_char_min: d_short_char_min(),
             max_near_duplicate_rate: d_max_near_dup(), max_near_leakage_rate: d_max_near_leak(),
             near_dup_threshold: d_near_threshold(), near_shingle_size: d_near_shingle(),
+            max_semantic_leakage_rate: d_max_sem_leak(),
+            max_semantic_near_dup_rate: d_max_sem_dup(),
+            semantic_threshold: d_sem_eval_threshold(),
         }
     }
 }
@@ -171,10 +176,11 @@ pub struct EvalConfig {
     #[serde(default = "default_eval_method")] pub method: String,
     #[serde(default)] pub thresholds: EvalThresholds,
     #[serde(default)] pub near_dup: bool,
+    #[serde(default)] pub semantic: bool,
 }
 impl Default for EvalConfig {
     fn default() -> Self {
-        EvalConfig { dataset_dir: None, out: default_eval_out(), method: default_eval_method(), thresholds: EvalThresholds::default(), near_dup: false }
+        EvalConfig { dataset_dir: None, out: default_eval_out(), method: default_eval_method(), thresholds: EvalThresholds::default(), near_dup: false, semantic: false }
     }
 }
 
@@ -449,8 +455,6 @@ pub struct KirbyConfig {
     pub bench: Option<BenchConfig>,
     #[serde(default)]
     pub crawl: CrawlConfig,
-    // Not yet read outside tests: wired up by the `understand` feature's later tasks.
-    #[allow(dead_code)]
     #[serde(default)]
     pub understand: UnderstandConfig,
 }

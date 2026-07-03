@@ -189,7 +189,7 @@ async fn main() {
             pack::run_pack(std::path::Path::new(".")).expect("pack");
         }
         Command::Eval { strict } => {
-            let r = eval::run_eval(std::path::Path::new("."), strict).expect("eval");
+            let r = eval::run_eval(std::path::Path::new("."), strict).await.expect("eval");
             println!(
                 "Dataset quality: {}/100 — {} ({} rows · dup {:.1}% · leakage {:.1}% · short {:.1}%)",
                 r.quality_score, if r.overall { "PASS" } else { "FAIL" },

@@ -126,7 +126,6 @@ pub fn sim_dup_drop_indices(vecs: &[Vec<f32>], texts: &[String], threshold: f64)
 }
 
 /// Number of `query` vectors that have a `base` vector at cosine >= `threshold`.
-#[allow(dead_code)] // not yet wired into any command; consumer lands in a later understand-layer task
 pub fn sim_match_count(base: &[Vec<f32>], query: &[Vec<f32>], threshold: f64) -> usize {
     if base.is_empty() || query.is_empty() {
         return 0;
