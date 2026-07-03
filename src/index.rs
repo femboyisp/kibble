@@ -18,7 +18,6 @@ pub struct IndexDoc {
 
 /// One indexed passage.
 #[derive(Serialize, Deserialize, Clone)]
-#[allow(dead_code)]
 pub struct Chunk {
     pub chunk_id: String,
     pub doc_id: String,
@@ -65,7 +64,6 @@ fn walk_text_files(root: &Path, repo_root: &Path, out: &mut Vec<IndexDoc>) {
 /// Load documents from an explicit path, or from the configured sources.
 /// The `data/raw` source uses `corpus::load_raw_docs` (richer titles/ids);
 /// everything else uses the generic text-file walker.
-#[allow(dead_code)]
 pub fn load_docs(repo_root: &Path, cfg: &IndexConfig, explicit: Option<&Path>) -> Vec<IndexDoc> {
     let mut docs = Vec::new();
     if let Some(p) = explicit {
@@ -98,7 +96,6 @@ pub fn load_docs(repo_root: &Path, cfg: &IndexConfig, explicit: Option<&Path>) -
 }
 
 /// Chunk every document; `chunk_id` = `"{source}#{n}"`.
-#[allow(dead_code)]
 pub fn chunk_docs(docs: &[IndexDoc], chunk_chars: usize) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     for d in docs {
@@ -113,6 +110,63 @@ pub fn chunk_docs(docs: &[IndexDoc], chunk_chars: usize) -> Vec<Chunk> {
         }
     }
     chunks
+}
+
+/// Build the retrieval index from the configured sources (or an explicit path).
+/// Embeds each chunk via the shared vector cache when `[understand.embed]` is
+/// configured; otherwise builds a lexical-only index. Writes `chunks.jsonl`,
+/// `bm25.json`, and `meta.json` under `[index].dir`. Returns the chunk count.
+#[allow(dead_code)]
+pub async fn build_index(repo_root: &Path, explicit: Option<&Path>) -> std::io::Result<usize> {
+    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let docs = load_docs(repo_root, &cfg.index, explicit);
+    let chunks = chunk_docs(&docs, cfg.index.chunk_chars);
+
+    // Embed chunk texts (fail-soft → lexical-only).
+    let embed = &cfg.understand.embed;
+    let mut has_vectors = false;
+    let mut dim = 0usize;
+    if chunks.is_empty() {
+        eprintln!("kirby: no documents found to index");
+    } else if embed.base_url.is_empty() {
+        eprintln!("kirby: no embed backend configured — building lexical-only index");
+    } else {
+        let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
+        let store = repo_root.join(&embed.store);
+        match crate::embed::EndpointEmbedder::new(embed, cfg.network.proxy.as_deref()) {
+            Ok(e) => match crate::vectors::get_or_embed(&e, &store, &embed.model, &texts, embed.batch_size).await {
+                Ok(vecs) => {
+                    has_vectors = true;
+                    dim = vecs.first().map(|v| v.len()).unwrap_or(0);
+                }
+                Err(err) => eprintln!("kirby: index embeddings skipped (embed failed): {err}"),
+            },
+            Err(err) => eprintln!("kirby: index embeddings skipped (embed init failed): {err}"),
+        }
+    }
+
+    // BM25.
+    let chunk_tokens: Vec<Vec<String>> = chunks.iter().map(|c| crate::bm25::tokenize(&c.text)).collect();
+    let bm25 = crate::bm25::Bm25Index::build(&chunk_tokens);
+
+    // Persist.
+    let dir = repo_root.join(&cfg.index.dir);
+    std::fs::create_dir_all(&dir)?;
+    let mut buf = String::new();
+    for c in &chunks {
+        buf.push_str(&serde_json::to_string(c)?);
+        buf.push('\n');
+    }
+    std::fs::write(dir.join("chunks.jsonl"), buf)?;
+    std::fs::write(dir.join("bm25.json"), serde_json::to_string(&bm25)?)?;
+    let meta = serde_json::json!({
+        "embed_model": embed.model,
+        "dim": dim,
+        "n_chunks": chunks.len(),
+        "has_vectors": has_vectors,
+    });
+    std::fs::write(dir.join("meta.json"), serde_json::to_string(&meta)?)?;
+    Ok(chunks.len())
 }
 
 #[cfg(test)]
@@ -172,6 +226,30 @@ mod tests {
         let sources: std::collections::HashSet<&str> = chunks.iter().map(|c| c.source.as_str()).collect();
         assert_eq!(sources.len(), 2);
         assert!(chunks.iter().all(|c| c.source != "data/raw"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn build_index_lexical_only_writes_files() {
+        let dir = std::env::temp_dir().join(format!("kirby_idx_build_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data/notes")).unwrap();
+        std::fs::write(dir.join("data/notes/a.md"), "the quick brown fox jumps").unwrap();
+        // kirby.toml with sources=data/notes and NO embed backend → lexical-only
+        std::fs::write(
+            dir.join("kirby.toml"),
+            "[index]\nsources=[\"data/notes\"]\nchunk_chars=1000\n[understand.embed]\nbase_url=\"\"\n",
+        ).unwrap();
+
+        let n = build_index(&dir, None).await.unwrap();
+        assert!(n >= 1);
+        let idx_dir = dir.join("data/index");
+        assert!(idx_dir.join("chunks.jsonl").is_file());
+        assert!(idx_dir.join("bm25.json").is_file());
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(idx_dir.join("meta.json")).unwrap()).unwrap();
+        assert_eq!(meta["has_vectors"], serde_json::json!(false));
+        assert_eq!(meta["n_chunks"], serde_json::json!(n));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// Lowercase, split on non-alphanumeric, drop empties.
-#[allow(dead_code)]
 pub fn tokenize(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
@@ -14,7 +13,6 @@ pub fn tokenize(text: &str) -> Vec<String> {
 
 /// Serializable inverted index + length stats for BM25.
 #[derive(Serialize, Deserialize, Default)]
-#[allow(dead_code)]
 pub struct Bm25Index {
     pub n: usize,
     pub avg_len: f32,
@@ -22,7 +20,6 @@ pub struct Bm25Index {
     pub postings: HashMap<String, Vec<(usize, u32)>>,
 }
 
-#[allow(dead_code)]
 impl Bm25Index {
     pub fn build(chunk_tokens: &[Vec<String>]) -> Self {
         let n = chunk_tokens.len();
@@ -44,6 +41,7 @@ impl Bm25Index {
 
     /// BM25 (k1=1.5, b=0.75). Deduped query terms; returns (chunk_idx, score)
     /// for chunks sharing ≥1 query term, sorted by score desc then idx asc.
+    #[allow(dead_code)]
     pub fn scores(&self, query_terms: &[String]) -> Vec<(usize, f32)> {
         const K1: f32 = 1.5;
         const B: f32 = 0.75;
