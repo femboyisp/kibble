@@ -56,6 +56,32 @@ impl Default for CurateConfig {
     }
 }
 
+fn d_embed_model() -> String { "nomic".into() }
+fn d_embed_batch() -> usize { 64 }
+fn d_embed_store() -> String { "data/embeddings".into() }
+
+// Fields are not yet read outside tests: wired up by the `understand`
+// feature's later tasks (embedder construction, semantic dedup/leakage).
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, Clone)]
+pub struct EmbedConfig {
+    #[serde(default)] pub base_url: String,
+    #[serde(default = "d_embed_model")] pub model: String,
+    #[serde(default = "d_embed_batch")] pub batch_size: usize,
+    #[serde(default = "d_embed_store")] pub store: String,
+}
+impl Default for EmbedConfig {
+    fn default() -> Self {
+        EmbedConfig { base_url: String::new(), model: d_embed_model(), batch_size: d_embed_batch(), store: d_embed_store() }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, Default, Clone)]
+pub struct UnderstandConfig {
+    #[serde(default)] pub embed: EmbedConfig,
+}
+
 fn default_pack_name() -> String { "bundle".to_string() }
 fn default_pack_staging() -> String { "kaggle/dataset-staging".to_string() }
 fn default_pack_splits() -> Vec<String> { vec!["train".to_string(), "valid".to_string()] }
@@ -420,6 +446,10 @@ pub struct KirbyConfig {
     pub bench: Option<BenchConfig>,
     #[serde(default)]
     pub crawl: CrawlConfig,
+    // Not yet read outside tests: wired up by the `understand` feature's later tasks.
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub understand: UnderstandConfig,
 }
 
 #[derive(Debug, PartialEq)]

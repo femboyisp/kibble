@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 mod caps;
+mod embed;
 mod mega;
 mod serve;
 mod eval;
