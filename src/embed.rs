@@ -1,10 +1,6 @@
 //! Embedding backends: an OpenAI-compatible endpoint plus a deterministic stub
 //! for tests. Batching is the caller's job (see `vectors::get_or_embed`);
 //! `embed_batch` embeds exactly the slice it is given, in order.
-//!
-//! Not yet wired into any command; consumers land in later `understand`-layer
-//! tasks (semantic dedup/leakage). Allow dead_code until then.
-#![allow(dead_code)]
 
 use crate::config::EmbedConfig;
 use std::io;
@@ -16,9 +12,11 @@ pub trait Embedder {
 }
 
 /// Deterministic stub for tests: identical text -> identical vector.
+#[cfg(test)]
 pub struct StubEmbedder {
     pub dim: usize,
 }
+#[cfg(test)]
 impl StubEmbedder {
     pub fn new() -> Self {
         StubEmbedder { dim: 16 }
@@ -37,11 +35,13 @@ impl StubEmbedder {
         v
     }
 }
+#[cfg(test)]
 impl Default for StubEmbedder {
     fn default() -> Self {
         Self::new()
     }
 }
+#[cfg(test)]
 impl Embedder for StubEmbedder {
     async fn embed_batch(&self, texts: &[String]) -> io::Result<Vec<Vec<f32>>> {
         Ok(texts.iter().map(|t| self.vec_for(t)).collect())

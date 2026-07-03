@@ -36,7 +36,12 @@ fn content_hash(model: &str, text: &str) -> String {
 fn load_store(dir: &Path) -> io::Result<(usize, HashMap<String, usize>, Vec<f32>)> {
     let idx_path = dir.join("index.json");
     let blob_path = dir.join("vectors.f32");
-    if !idx_path.is_file() || !blob_path.is_file() {
+    let idx_exists = idx_path.is_file();
+    let blob_exists = blob_path.is_file();
+    if idx_exists != blob_exists {
+        eprintln!("kirby: ignoring partial vector store at {} (one of index.json/vectors.f32 is missing)", dir.display());
+    }
+    if !idx_exists || !blob_exists {
         return Ok((0, HashMap::new(), Vec::new()));
     }
     let idx_raw = std::fs::read_to_string(&idx_path)?;

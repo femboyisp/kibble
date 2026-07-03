@@ -240,8 +240,14 @@ pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<Qualit
     if let Some(s) = share {
         metrics.push(MetricStatus { name: "max_source_share".into(), value: s, threshold: t.max_source_share, ok: s <= t.max_source_share });
     }
-    let train_keys: Vec<String> = train.rows.iter().map(|r| norm_key(&r.assistant)).collect();
-    let held_keys: Vec<String> = held.iter().map(|r| norm_key(&r.assistant)).collect();
+    let (train_keys, held_keys): (Vec<String>, Vec<String>) = if eval.near_dup || eval.semantic {
+        (
+            train.rows.iter().map(|r| norm_key(&r.assistant)).collect(),
+            held.iter().map(|r| norm_key(&r.assistant)).collect(),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let (near_duplicate_rate, near_leakage_rate) = if eval.near_dup {
         let nd = if train_keys.is_empty() { 0.0 } else {
             crate::minhash::near_dup_drop_indices(&train_keys, t.near_dup_threshold, t.near_shingle_size).len() as f64 / train_keys.len() as f64
@@ -509,5 +515,28 @@ mod tests {
         let rep2 = run_eval(&base, false).await.unwrap();
         assert!(!rep2.overall, "leakage should FAIL");
         assert!(rep2.leakage_rate > 0.0);
+    }
+
+    #[tokio::test]
+    async fn run_eval_semantic_failsoft_on_unreachable_endpoint() {
+        let base = std::env::temp_dir().join(format!("kirby_semfs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ds = base.join("data/datasets/unsloth");
+        std::fs::create_dir_all(&ds).unwrap();
+        write_split(&ds, "train.jsonl", &[("q0", "a small distinct training answer"), ("q1", "another distinct training answer")]);
+        write_split(&ds, "valid.jsonl", &[("q2", "a fresh held-out answer")]);
+        write_split(&ds, "test.jsonl", &[]);
+        std::fs::write(
+            base.join("kirby.toml"),
+            "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n[eval]\nsemantic=true\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n",
+        )
+        .unwrap();
+
+        let rep = run_eval(&base, false).await.unwrap();
+        assert!(rep.semantic_near_duplicate_rate.is_none(), "unreachable embed endpoint should fail soft, not error");
+        assert!(rep.semantic_leakage_rate.is_none());
+        assert!(rep.total_rows > 0, "eval should still complete and produce a report");
+
+        std::fs::remove_dir_all(&base).ok();
     }
 }
