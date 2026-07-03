@@ -5,6 +5,16 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Ask layer — agentic grounded RAG (`kirby ask`)
+
+- **`kirby ask "<q>" [--k N] [--json] [--chance] [--show-context]`** answers questions grounded in
+  the indexed corpus: it seeds a `search`, lets the served LLM call a `search_corpus` tool up to
+  `[ask].max_rounds` to dig further, then returns a **cited** answer (`[n]` → source) or, when the
+  corpus doesn't cover it, an interactive not-found flow (provide a source & retry / add detail /
+  `--chance` general-knowledge fallback, flagged). Reuses the retrieval index + a shared `llm` chat
+  helper (extracted from `bench`). Needs a served LLM (`[ask].base_url`); retrieval stays fail-soft.
+  No new crate dep; deterministic offline tests via a scripted-chat seam. `docs/ASK.md`.
+
 ## Retrieve layer — hybrid search (`kirby index` / `kirby search`)
 
 - **`kirby index [path]`** builds a retrieval index over the corpus (`data/raw`/`data/ingest`/

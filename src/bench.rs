@@ -1,9 +1,9 @@
 use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
-use std::time::Instant;
 use crate::config::{load_config, BenchConfig};
 use crate::net::{build_client, resolve_proxy};
+use crate::llm::{chat_turn, env_key};
 
 pub struct Case {
     #[allow(dead_code)] // parsed from the case file; kept for future reporting/debugging use
@@ -105,49 +105,6 @@ pub struct BenchReport {
     pub overall: bool,
 }
 
-pub struct ToolCall {
-    pub id: String,
-    pub name: String,
-    pub arguments: String,
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn chat_turn(
-    client: &reqwest::Client, base_url: &str, model: &str, key: &str,
-    messages: &[serde_json::Value], tools: Option<&serde_json::Value>,
-    temperature: f64, max_tokens: usize,
-) -> std::io::Result<(Option<String>, Vec<ToolCall>, usize, u128)> {
-    let mut body = serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens});
-    if let Some(t) = tools {
-        body["tools"] = t.clone();
-        body["tool_choice"] = serde_json::json!("auto");
-    }
-    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let start = Instant::now();
-    let mut req = client.post(&url).header("content-type","application/json").body(body.to_string());
-    if !key.is_empty() { req = req.header("authorization", format!("Bearer {key}")); }
-    let resp = req.send().await.map_err(|e| std::io::Error::other(format!("bench request: {e}")))?;
-    let text = resp.text().await.map_err(|e| std::io::Error::other(format!("bench body: {e}")))?;
-    let elapsed = start.elapsed().as_millis();
-    let v: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bench json: {e}")))?;
-    let msg = &v["choices"][0]["message"];
-    let content = msg.get("content").and_then(|c| c.as_str()).filter(|s| !s.is_empty()).map(String::from);
-    let mut calls = Vec::new();
-    if let Some(tcs) = msg.get("tool_calls").and_then(|t| t.as_array()) {
-        for tc in tcs {
-            calls.push(ToolCall {
-                id: tc.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                name: tc["function"]["name"].as_str().unwrap_or("").to_string(),
-                arguments: tc["function"]["arguments"].as_str().unwrap_or("{}").to_string(),
-            });
-        }
-    }
-    let tokens = v["usage"]["completion_tokens"].as_u64()
-        .unwrap_or_else(|| content.as_deref().unwrap_or("").split_whitespace().count() as u64) as usize;
-    Ok((content, calls, tokens, elapsed))
-}
-
 #[allow(clippy::too_many_arguments)] // mirrors the single OpenAI chat/completions request shape
 async fn chat_complete(
     client: &reqwest::Client, base_url: &str, model: &str, key: &str,
@@ -213,11 +170,6 @@ async fn run_research_case(
         }
     }
     Ok((answer, model_ms, wall.elapsed().as_millis(), max_turns, n_tool_calls))
-}
-
-fn env_key(names: &[&str]) -> String {
-    for n in names { if let Ok(v) = std::env::var(n) { if !v.is_empty() { return v; } } }
-    String::new()
 }
 
 pub async fn run_bench(repo_root: &Path, _strict: bool) -> std::io::Result<BenchReport> {

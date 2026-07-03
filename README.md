@@ -7,7 +7,7 @@
 **A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-229%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-249%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -46,6 +46,7 @@ kirby pack                  # package the build output into a Kaggle dataset bun
 kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leakage, balance); gate CI
 kirby index [path]          # build the retrieval index (chunks + embeddings + BM25)
 kirby search "<q>" [--k N]  # hybrid semantic + BM25 search over the index
+kirby ask "<q>" [--k N]     # grounded, cited RAG answer over the index (agentic search)
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
@@ -233,6 +234,36 @@ Writes `data/index/{chunks.jsonl,bm25.json,meta.json}`; a missing/empty index er
 `run kirby index first`. No new crate dep; deterministic offline tests. See `docs/RETRIEVE.md` for
 the full behavior, output shapes, and fail-soft details.
 
+## Ask / RAG
+
+`kirby ask "<question>"` answers questions **grounded in the indexed corpus**: it seeds a
+`search`, then lets a served LLM call a `search_corpus` tool up to `[ask].max_rounds` times to dig
+further before answering with `[n]` citations — or, when the corpus doesn't cover it, an
+interactive not-found flow (provide a source & retry / add detail & retry / `--chance`
+general-knowledge fallback, flagged ungrounded). Reuses the `retrieve` index and a shared
+OpenAI-compatible chat helper (also used by `bench`); retrieval stays fail-soft, but `ask` needs a
+served LLM (`[ask].base_url`) — that part is a hard dependency, unlike `search`.
+
+```toml
+[ask]
+base_url    = "http://10.0.0.16:8000/v1"       # served LLM (empty → hard error)
+model       = "kirby-style"
+temperature = 0.2
+max_tokens  = 1024
+k           = 6            # passages per search_corpus call
+max_rounds  = 3            # agentic search iterations
+```
+
+```bash
+kirby ask "how does the retry backoff work"
+kirby ask "what's the SSRF guard policy" --k 8 --json
+kirby ask "who wrote the original BASIC interpreter" --chance
+```
+
+Key comes from `ASK_API_KEY` / `OPENAI_API_KEY` (env only). No new crate dep; deterministic
+offline tests via a scripted-chat seam. See `docs/ASK.md` for the agentic loop, the not-found
+flow, and output examples (found / not-found / `--chance`).
+
 ## Bench (model benchmarks)
 
 Where `eval` grades the *dataset*, `kirby bench` grades the *model*. Point it at any
@@ -294,20 +325,20 @@ after stripping — then normalizes whitespace.
 <img src="assets/kirby-1up.png" alt="1UP" width="80" align="right">
 
 `kirby` is a **consume-anything** ingestion & dataset platform built as a layered stack
-(discover → acquire → extract → understand → curate → retrieve → tune). **Shipped:** acquisition
-(`fetch`/`serve` + handlers incl. git/HuggingFace/Dropbox/Drive/MediaFire/gofile/mega), the
-full extractor (`extract`: OCR / transcription / PDF / video / office), `build`/`pack`/`eval`, the
-`understand` layer (embeddings + semantic dedup/leakage), and the `retrieve` layer (`index`/`search`
-— BM25 + semantic hybrid, RRF-fused).
-**Next:** `kirby ask` (RAG answer synthesis), embedding-based auto-classify/clustering, a tunable
-training mix, and an auto-tune harness with observability. See `CHANGELOG.md` and the design
-specs for the layered roadmap.
+(discover → acquire → extract → understand → curate → retrieve → **answer** → tune). **Shipped:**
+acquisition (`fetch`/`serve` + handlers incl. git/HuggingFace/Dropbox/Drive/MediaFire/gofile/mega),
+the full extractor (`extract`: OCR / transcription / PDF / video / office), `build`/`pack`/`eval`,
+the `understand` layer (embeddings + semantic dedup/leakage), the `retrieve` layer (`index`/`search`
+— BM25 + semantic hybrid, RRF-fused), and the `ask` layer (`kirby ask` — agentic, cited RAG).
+**Next:** web-augmented `ask` (SearXNG-backed research beyond the corpus), embedding-based
+auto-classify/clustering, a tunable training mix, and an auto-tune harness with observability. See
+`CHANGELOG.md` and the design specs for the layered roadmap.
 
 ## Development
 
 <img src="assets/maxim-tomato.png" alt="Maxim Tomato" width="90" align="right">
 
-A Maxim Tomato keeps kirby at full health — **229 tests**, all offline (localhost mocks + stub
+A Maxim Tomato keeps kirby at full health — **249 tests**, all offline (localhost mocks + stub
 binaries, no real network/tools), clippy clean:
 
 ```bash

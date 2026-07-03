@@ -449,6 +449,27 @@ pub struct BenchConfig {
     #[serde(default)] pub search: Option<BenchSearchConfig>,
 }
 
+fn d_ask_model() -> String { "kirby-style".into() }
+fn d_ask_temp() -> f64 { 0.2 }
+fn d_ask_max_tokens() -> usize { 1024 }
+fn d_ask_k() -> usize { 6 }
+fn d_ask_rounds() -> usize { 3 }
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct AskConfig {
+    #[serde(default)] pub base_url: String,
+    #[serde(default = "d_ask_model")] pub model: String,
+    #[serde(default = "d_ask_temp")] pub temperature: f64,
+    #[serde(default = "d_ask_max_tokens")] pub max_tokens: usize,
+    #[serde(default = "d_ask_k")] pub k: usize,
+    #[serde(default = "d_ask_rounds")] pub max_rounds: usize,
+}
+impl Default for AskConfig {
+    fn default() -> Self {
+        AskConfig { base_url: String::new(), model: d_ask_model(), temperature: d_ask_temp(), max_tokens: d_ask_max_tokens(), k: d_ask_k(), max_rounds: d_ask_rounds() }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct KirbyConfig {
     #[serde(default)]
@@ -479,6 +500,8 @@ pub struct KirbyConfig {
     pub understand: UnderstandConfig,
     #[serde(default)]
     pub index: IndexConfig,
+    #[serde(default)]
+    pub ask: AskConfig,
 }
 
 #[derive(Debug, PartialEq)]
