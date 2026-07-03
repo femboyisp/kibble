@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 mod caps;
 mod embed;
 mod mega;
+mod vectors;
 mod serve;
 mod eval;
 mod web;

@@ -94,6 +94,12 @@ impl Embedder for EndpointEmbedder {
             .get("data")
             .and_then(|d| d.as_array())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no data[] in embeddings response"))?;
+        if data.len() != texts.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("embeddings count mismatch: got {} for {} inputs", data.len(), texts.len()),
+            ));
+        }
         let mut out = Vec::with_capacity(data.len());
         for item in data {
             let arr = item
