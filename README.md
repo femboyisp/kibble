@@ -7,7 +7,7 @@
 **A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-229%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-249%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -338,7 +338,7 @@ auto-classify/clustering, a tunable training mix, and an auto-tune harness with 
 
 <img src="assets/maxim-tomato.png" alt="Maxim Tomato" width="90" align="right">
 
-A Maxim Tomato keeps kirby at full health — **229 tests**, all offline (localhost mocks + stub
+A Maxim Tomato keeps kirby at full health — **249 tests**, all offline (localhost mocks + stub
 binaries, no real network/tools), clippy clean:
 
 ```bash

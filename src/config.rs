@@ -461,8 +461,8 @@ pub struct AskConfig {
     #[serde(default = "d_ask_model")] pub model: String,
     #[serde(default = "d_ask_temp")] pub temperature: f64,
     #[serde(default = "d_ask_max_tokens")] pub max_tokens: usize,
-    #[serde(default = "d_ask_k")] #[allow(dead_code)] pub k: usize,
-    #[serde(default = "d_ask_rounds")] #[allow(dead_code)] pub max_rounds: usize,
+    #[serde(default = "d_ask_k")] pub k: usize,
+    #[serde(default = "d_ask_rounds")] pub max_rounds: usize,
 }
 impl Default for AskConfig {
     fn default() -> Self {
@@ -501,7 +501,6 @@ pub struct KirbyConfig {
     #[serde(default)]
     pub index: IndexConfig,
     #[serde(default)]
-    #[allow(dead_code)]
     pub ask: AskConfig,
 }
 

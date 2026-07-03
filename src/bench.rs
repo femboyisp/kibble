@@ -3,8 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 use crate::config::{load_config, BenchConfig};
 use crate::net::{build_client, resolve_proxy};
-#[allow(unused_imports)] // ToolCall flows through chat_turn's return type by inference only
-use crate::llm::{chat_turn, env_key, ToolCall};
+use crate::llm::{chat_turn, env_key};
 
 pub struct Case {
     #[allow(dead_code)] // parsed from the case file; kept for future reporting/debugging use

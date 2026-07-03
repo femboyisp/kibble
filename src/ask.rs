@@ -302,12 +302,13 @@ fn print_not_found_options(json: bool, searches: usize) {
 }
 
 pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool) -> io::Result<()> {
-    let mut cfg = crate::config::load_config(&repo_root.join("kirby.toml")).ask;
+    let full = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let mut cfg = full.ask;
     if let Some(k) = k { cfg.k = k; }
     if cfg.base_url.is_empty() {
         return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
     }
-    let proxy = crate::config::load_config(&repo_root.join("kirby.toml")).network.proxy;
+    let proxy = full.network.proxy;
     let chat = EndpointChat::new(&cfg, proxy.as_deref())?;
 
     let mut question = question.to_string();
