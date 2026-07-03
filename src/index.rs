@@ -116,7 +116,6 @@ pub fn chunk_docs(docs: &[IndexDoc], chunk_chars: usize) -> Vec<Chunk> {
 /// Embeds each chunk via the shared vector cache when `[understand.embed]` is
 /// configured; otherwise builds a lexical-only index. Writes `chunks.jsonl`,
 /// `bm25.json`, and `meta.json` under `[index].dir`. Returns the chunk count.
-#[allow(dead_code)]
 pub async fn build_index(repo_root: &Path, explicit: Option<&Path>) -> std::io::Result<usize> {
     let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
     let docs = load_docs(repo_root, &cfg.index, explicit);

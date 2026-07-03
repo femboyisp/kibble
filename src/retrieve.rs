@@ -78,7 +78,6 @@ fn load_index(dir: &Path) -> io::Result<(Vec<Chunk>, Bm25Index, serde_json::Valu
 }
 
 /// Search the index: BM25 + (optional) semantic, fused by RRF → top-`k` hits.
-#[allow(dead_code)] // not yet wired into the CLI (a `kirby search` command is future work)
 pub async fn search(repo_root: &Path, query: &str, k: usize) -> io::Result<Vec<Hit>> {
     let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
     let dir = repo_root.join(&cfg.index.dir);
