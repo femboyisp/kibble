@@ -10,7 +10,6 @@ use std::io;
 use std::path::Path;
 
 /// Cosine similarity. Zero-norm on either side -> 0.0.
-#[allow(dead_code)] // not yet wired into any command; consumer lands in a later understand-layer task
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let (mut dot, mut na, mut nb) = (0f32, 0f32, 0f32);
@@ -75,7 +74,6 @@ fn save_store(dir: &Path, dim: usize, index: &HashMap<String, usize>, blob: &[f3
 }
 
 /// Return one vector per `texts` entry (in order), embedding only cache misses.
-#[allow(dead_code)] // not yet wired into any command; consumer lands in a later understand-layer task
 pub async fn get_or_embed<E: Embedder>(
     embedder: &E,
     store_dir: &Path,

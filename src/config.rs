@@ -38,6 +38,7 @@ fn default_true() -> bool { true }
 fn default_min_answer_chars() -> usize { 20 }
 fn default_near_threshold() -> f64 { 0.85 }
 fn default_shingle_size() -> usize { 5 }
+fn d_sem_threshold() -> f64 { 0.90 }
 
 #[derive(Debug, Deserialize)]
 pub struct CurateConfig {
@@ -49,10 +50,12 @@ pub struct CurateConfig {
     #[serde(default)] pub near_dedup: bool,
     #[serde(default = "default_near_threshold")] pub near_dedup_threshold: f64,
     #[serde(default = "default_shingle_size")] pub shingle_size: usize,
+    #[serde(default)] pub semantic_dedup: bool,
+    #[serde(default = "d_sem_threshold")] pub semantic_threshold: f64,
 }
 impl Default for CurateConfig {
     fn default() -> Self {
-        CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20, near_dedup: false, near_dedup_threshold: 0.85, shingle_size: 5 }
+        CurateConfig { dedup: true, leakage_safe_split: true, drop_malformed: true, drop_degenerate: true, min_answer_chars: 20, near_dedup: false, near_dedup_threshold: 0.85, shingle_size: 5, semantic_dedup: false, semantic_threshold: 0.90 }
     }
 }
 

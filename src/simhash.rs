@@ -66,7 +66,6 @@ fn max_dim(sets: &[&[Vec<f32>]]) -> usize {
 
 /// Indices to drop from `vecs`/`texts`, keeping the longest text per near-duplicate
 /// cluster (ties -> lowest index).
-#[allow(dead_code)] // not yet wired into any command; consumer lands in a later understand-layer task
 pub fn sim_dup_drop_indices(vecs: &[Vec<f32>], texts: &[String], threshold: f64) -> HashSet<usize> {
     let n = vecs.len();
     if n == 0 {
