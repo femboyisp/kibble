@@ -84,10 +84,10 @@ pub fn load_docs(repo_root: &Path, cfg: &IndexConfig, explicit: Option<&Path>) -
         if !path.exists() {
             continue;
         }
-        if src.trim_end_matches('/').ends_with("raw") {
+        if std::path::Path::new(src).file_name().and_then(|s| s.to_str()) == Some("raw") {
             if let Ok(raw) = crate::corpus::load_raw_docs(&path) {
                 for d in raw {
-                    docs.push(IndexDoc { doc_id: d.doc_id, source: src.clone(), title: d.title, text: d.text });
+                    docs.push(IndexDoc { doc_id: d.doc_id.clone(), source: d.doc_id.clone(), title: d.title, text: d.text });
                 }
             }
         } else {
@@ -152,6 +152,26 @@ mod tests {
         let docs = load_docs(&dir, &cfg, Some(&dir.join("other")));
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].source, "other/x.md");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn raw_source_gives_unique_chunk_ids_and_provenance() {
+        let dir = std::env::temp_dir().join(format!("kirby_idx_raw_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data/raw/hacking")).unwrap();
+        std::fs::write(dir.join("data/raw/hacking/alpha.txt"), "first raw document about alpha").unwrap();
+        std::fs::write(dir.join("data/raw/hacking/beta.txt"), "second raw document about beta").unwrap();
+        let cfg = crate::config::IndexConfig { sources: vec!["data/raw".into()], chunk_chars: 1000, ..Default::default() };
+        let docs = load_docs(&dir, &cfg, None);
+        assert_eq!(docs.len(), 2);
+        let chunks = chunk_docs(&docs, 1000);
+        // distinct chunk_ids and sources per document (no "data/raw#0" collision)
+        let ids: std::collections::HashSet<&str> = chunks.iter().map(|c| c.chunk_id.as_str()).collect();
+        assert_eq!(ids.len(), chunks.len());
+        let sources: std::collections::HashSet<&str> = chunks.iter().map(|c| c.source.as_str()).collect();
+        assert_eq!(sources.len(), 2);
+        assert!(chunks.iter().all(|c| c.source != "data/raw"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
