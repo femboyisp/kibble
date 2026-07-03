@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod bm25;
 mod caps;
 mod dotenv;
 mod embed;
@@ -28,6 +29,8 @@ mod bench;
 mod soul;
 mod mcp;
 mod crawl;
+mod index;
+mod retrieve;
 
 #[derive(Parser)]
 #[command(
@@ -113,6 +116,22 @@ enum Command {
         /// Follow links to other hosts (default: same host only).
         #[arg(long = "all-hosts")]
         all_hosts: bool,
+    },
+    /// Build the retrieval index over the corpus (or an explicit path).
+    Index {
+        /// Optional dir/file to index (default: [index].sources).
+        path: Option<String>,
+    },
+    /// Search the retrieval index (hybrid semantic + BM25).
+    Search {
+        /// The query text.
+        query: String,
+        /// Number of results (default 10).
+        #[arg(long, default_value_t = 10)]
+        k: usize,
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -286,6 +305,30 @@ async fn main() {
         Command::Crawl { url, depth, max_pages, out, all_hosts } => {
             let st = crawl::run_crawl(std::path::Path::new("."), &url, depth, max_pages, out, all_hosts).await.expect("crawl");
             println!("Crawled {} → {} pages, {} skipped → {}", st.seed, st.pages, st.skipped, st.out_dir);
+        }
+        Command::Index { path } => {
+            let root = std::path::Path::new(".");
+            let explicit = path.as_ref().map(std::path::PathBuf::from);
+            let n = index::build_index(root, explicit.as_deref()).await.expect("index");
+            println!("Indexed {n} chunk(s) -> data/index (or [index].dir)");
+        }
+        Command::Search { query, k, json } => {
+            let hits = retrieve::search(std::path::Path::new("."), &query, k).await.expect("search");
+            if json {
+                let arr: Vec<serde_json::Value> = hits.iter().map(|h| serde_json::json!({
+                    "score": h.score, "source": h.chunk.source, "doc_id": h.chunk.doc_id,
+                    "title": h.chunk.title, "text": h.chunk.text,
+                })).collect();
+                println!("{}", serde_json::to_string_pretty(&arr).unwrap());
+            } else if hits.is_empty() {
+                println!("No results.");
+            } else {
+                for (i, h) in hits.iter().enumerate() {
+                    let snippet: String = h.chunk.text.chars().take(120).collect();
+                    let snippet = snippet.replace('\n', " ");
+                    println!("{:>2}. [{:.4}] {} — {}\n    {}", i + 1, h.score, h.chunk.source, h.chunk.title, snippet);
+                }
+            }
         }
     }
 }

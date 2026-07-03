@@ -44,6 +44,8 @@ kirby extract <path|dir>    # turn artifacts → text (OCR / transcription / PDF
 kirby build                 # raw docs + configured sources → train/valid/test JSONL + catalog + stats
 kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
 kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leakage, balance); gate CI
+kirby index [path]          # build the retrieval index (chunks + embeddings + BM25)
+kirby search "<q>" [--k N]  # hybrid semantic + BM25 search over the index
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
@@ -207,6 +209,30 @@ Keys come from `EMBED_API_KEY` / `OPENAI_API_KEY` (env only, optional on a trust
 `docs/UNDERSTAND.md` for the full config, store format, and the recommended rollout (enable
 `[eval].semantic` first — read-only — then `[curate].semantic_dedup` once the numbers look right).
 
+## Retrieve / search
+
+`kirby index` chunks the corpus, embeds each chunk via the shared `[understand.embed]` cache, and
+builds a hand-rolled **BM25** inverted index; `kirby search` ranks passages by **Reciprocal Rank
+Fusion** of BM25 + semantic cosine. Both fail soft to lexical-only (BM25) when no embed backend is
+configured, the endpoint is unreachable, or the index was built with a different model:
+
+```toml
+[index]
+dir         = "data/index"                                     # default
+sources     = ["data/raw", "data/ingest", "data/extracted"]     # default
+chunk_chars = 800                                                # default
+rrf_k       = 60                                                 # default
+```
+
+```bash
+kirby index                          # build/rebuild the index from [index].sources
+kirby search "how does X work" --k 5 --json   # hybrid search → table or JSON hits
+```
+
+Writes `data/index/{chunks.jsonl,bm25.json,meta.json}`; a missing/empty index errors with
+`run kirby index first`. No new crate dep; deterministic offline tests. See `docs/RETRIEVE.md` for
+the full behavior, output shapes, and fail-soft details.
+
 ## Bench (model benchmarks)
 
 Where `eval` grades the *dataset*, `kirby bench` grades the *model*. Point it at any
@@ -270,10 +296,11 @@ after stripping — then normalizes whitespace.
 `kirby` is a **consume-anything** ingestion & dataset platform built as a layered stack
 (discover → acquire → extract → understand → curate → retrieve → tune). **Shipped:** acquisition
 (`fetch`/`serve` + handlers incl. git/HuggingFace/Dropbox/Drive/MediaFire/gofile/mega), the
-full extractor (`extract`: OCR / transcription / PDF / video / office), `build`/`pack`/`eval`, and
-the `understand` layer (embeddings + semantic dedup/leakage).
-**Next:** embedding-based auto-classify/clustering, a tunable training mix, RAG
-(text + visual), and an auto-tune harness with observability. See `CHANGELOG.md` and the design
+full extractor (`extract`: OCR / transcription / PDF / video / office), `build`/`pack`/`eval`, the
+`understand` layer (embeddings + semantic dedup/leakage), and the `retrieve` layer (`index`/`search`
+— BM25 + semantic hybrid, RRF-fused).
+**Next:** `kirby ask` (RAG answer synthesis), embedding-based auto-classify/clustering, a tunable
+training mix, and an auto-tune harness with observability. See `CHANGELOG.md` and the design
 specs for the layered roadmap.
 
 ## Development
