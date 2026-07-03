@@ -30,6 +30,7 @@ mod soul;
 mod mcp;
 mod crawl;
 mod index;
+mod retrieve;
 
 #[derive(Parser)]
 #[command(

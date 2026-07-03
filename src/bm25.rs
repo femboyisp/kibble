@@ -41,7 +41,7 @@ impl Bm25Index {
 
     /// BM25 (k1=1.5, b=0.75). Deduped query terms; returns (chunk_idx, score)
     /// for chunks sharing ≥1 query term, sorted by score desc then idx asc.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // consumed by retrieve::search, not yet wired into the CLI
     pub fn scores(&self, query_terms: &[String]) -> Vec<(usize, f32)> {
         const K1: f32 = 1.5;
         const B: f32 = 0.75;
