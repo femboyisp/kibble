@@ -3,3 +3,6 @@
 
 # local secrets — loaded automatically at startup, never commit
 .env
+
+# eval report output (kirby eval)
+/eval/
