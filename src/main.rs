@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod bm25;
 mod caps;
 mod dotenv;
 mod embed;
