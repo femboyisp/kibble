@@ -1,2 +1,5 @@
 /target
 /.superpowers/
+
+# local secrets — loaded automatically at startup, never commit
+.env

@@ -5,6 +5,15 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## `.env` auto-loading
+
+- kirby now loads the nearest **`.env`** (searching the working directory upward) into the process
+  environment at startup, so secrets (`OCR_API_KEY`, `KIRBY_API_TOKEN`, `OPENAI_API_KEY`, …) no
+  longer need manual `source`-ing. Real environment variables always win (a shell `export`
+  overrides `.env`). Hand-rolled parser (`KEY=VALUE`, `#` comments, optional `export ` prefix,
+  quote-stripping) — **no new crate dep**; prints a one-line notice when it loads anything. Ships
+  `.env.example`; `.env` is gitignored.
+
 ## Soul / serving-artifact emitter — `kirby soul build`
 
 - **`kirby soul build [--soul] [--out]`** compiles a versioned `soul.toml` (persona + system prompt(s)

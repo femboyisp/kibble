@@ -152,6 +152,11 @@ The Warp Star — point automation at it and jobs come riding in:
 KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a token
 ```
 
+> **Secrets / `.env`:** kirby auto-loads the nearest `.env` (working dir upward)
+> at startup, so `OCR_API_KEY`, `KIRBY_API_TOKEN`, `OPENAI_API_KEY`, etc. don't
+> need `source`-ing. Real env vars always win. Copy `.env.example` → `.env`
+> (gitignored). No `.env` present → nothing happens.
+
 - `GET /health` (open) · `POST /ingest {url,name?}` → `{job_id}` · `GET /jobs/{id}` → status
 - Bearer-token auth on ingest/jobs; an **SSRF guard** rejects loopback/private/link-local IPs
   (incl. IPv4-mapped IPv6 and userinfo tricks) with an `allow_hosts` bypass; in-memory job
