@@ -5,6 +5,16 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Retrieve layer — hybrid search (`kirby index` / `kirby search`)
+
+- **`kirby index [path]`** builds a retrieval index over the corpus (`data/raw`/`data/ingest`/
+  `data/extracted`, or an explicit path): chunks each document, embeds chunks via the shared
+  `data/embeddings` cache (`[understand.embed]`), and builds a hand-rolled **BM25** inverted index →
+  `data/index/{chunks.jsonl,bm25.json,meta.json}`.
+- **`kirby search "<q>" [--k N] [--json]`** ranks passages by **Reciprocal Rank Fusion** of semantic
+  cosine + BM25, returning score + provenance. **Fail-soft:** with no/unreachable embed backend it
+  runs lexical-only (BM25). No new crate dep; deterministic offline tests. `docs/RETRIEVE.md`.
+
 ## Understand layer — embeddings, semantic dedup & leakage
 
 - New `kirby` embedding backend (`[understand.embed]`, OpenAI-compatible `/embeddings`) with a
