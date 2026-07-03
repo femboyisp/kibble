@@ -17,6 +17,15 @@ the project is pre-1.0 and unversioned.
 - Backend: `llama-server --embedding` (nomic-embed-text, 768-dim) on hack-mini. Deterministic,
   offline tests via a stub embedder. `docs/UNDERSTAND.md`.
 
+## `.env` auto-loading
+
+- kirby now loads the nearest **`.env`** (searching the working directory upward) into the process
+  environment at startup, so secrets (`OCR_API_KEY`, `KIRBY_API_TOKEN`, `OPENAI_API_KEY`, …) no
+  longer need manual `source`-ing. Real environment variables always win (a shell `export`
+  overrides `.env`). Hand-rolled parser (`KEY=VALUE`, `#` comments, optional `export ` prefix,
+  quote-stripping) — **no new crate dep**; prints a one-line notice when it loads anything. Ships
+  `.env.example`; `.env` is gitignored.
+
 ## Soul / serving-artifact emitter — `kirby soul build`
 
 - **`kirby soul build [--soul] [--out]`** compiles a versioned `soul.toml` (persona + system prompt(s)

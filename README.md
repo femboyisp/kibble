@@ -7,7 +7,7 @@
 **A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
-![tests](https://img.shields.io/badge/tests-220%20passing-FF9CCB)
+![tests](https://img.shields.io/badge/tests-229%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-inhaling%20%E2%9C%A8-FF9CCB)
@@ -152,6 +152,11 @@ The Warp Star — point automation at it and jobs come riding in:
 KIRBY_API_TOKEN=… kirby serve     # fail-closed: refuses to start without a token
 ```
 
+> **Secrets / `.env`:** kirby auto-loads the nearest `.env` (working dir upward)
+> at startup, so `OCR_API_KEY`, `KIRBY_API_TOKEN`, `OPENAI_API_KEY`, etc. don't
+> need `source`-ing. Real env vars always win. Copy `.env.example` → `.env`
+> (gitignored). No `.env` present → nothing happens.
+
 - `GET /health` (open) · `POST /ingest {url,name?}` → `{job_id}` · `GET /jobs/{id}` → status
 - Bearer-token auth on ingest/jobs; an **SSRF guard** rejects loopback/private/link-local IPs
   (incl. IPv4-mapped IPv6 and userinfo tricks) with an `allow_hosts` bypass; in-memory job
@@ -275,7 +280,7 @@ specs for the layered roadmap.
 
 <img src="assets/maxim-tomato.png" alt="Maxim Tomato" width="90" align="right">
 
-A Maxim Tomato keeps kirby at full health — **220 tests**, all offline (localhost mocks + stub
+A Maxim Tomato keeps kirby at full health — **229 tests**, all offline (localhost mocks + stub
 binaries, no real network/tools), clippy clean:
 
 ```bash

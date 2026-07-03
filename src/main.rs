@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 mod caps;
+mod dotenv;
 mod embed;
 mod mega;
 mod vectors;
@@ -165,6 +166,9 @@ enum IngestSource {
 
 #[tokio::main]
 async fn main() {
+    // Load secrets from a nearby `.env` before anything reads the environment.
+    // Real env vars always win; this only fills in what isn't already set.
+    dotenv::load();
     let cli = Cli::parse();
     match cli.command {
         Command::Clean => {
