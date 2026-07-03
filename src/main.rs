@@ -26,6 +26,7 @@ mod extract;
 mod minhash;
 mod simhash;
 mod bench;
+mod llm;
 mod soul;
 mod mcp;
 mod crawl;
