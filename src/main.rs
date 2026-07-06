@@ -27,6 +27,7 @@ mod minhash;
 mod simhash;
 mod bench;
 mod llm;
+mod websearch;
 mod soul;
 mod mcp;
 mod crawl;
