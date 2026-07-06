@@ -12,12 +12,13 @@ It reuses the `retrieve` layer (`kirby index` / `kirby search`) for retrieval an
 OpenAI-compatible chat helper (`src/llm.rs`, also used by `kirby bench`) for the model calls — no
 new crate dependency.
 
-## `kirby ask "<question>" [--k N] [--json] [--chance] [--show-context]`
+## `kirby ask "<question>" [--k N] [--json] [--chance] [--show-context] [--web] [--no-web]`
 
 ```bash
 kirby ask "how does the retry backoff work"
 kirby ask "what's the SSRF guard policy" --k 8 --json
 kirby ask "who wrote the original BASIC interpreter" --chance
+kirby ask "what changed in the latest Rust release" --web
 ```
 
 - `--k N` — passages retrieved per `search_corpus` call (default `[ask].k`, 6).
@@ -26,6 +27,8 @@ kirby ask "who wrote the original BASIC interpreter" --chance
   from the model's general knowledge instead (flagged `grounded: false`).
 - `--show-context` — additionally print every passage retrieved across all searches, not just the
   ones actually cited in the answer.
+- `--web` / `--no-web` — force web tools on/off for this query, overriding `[web].default`. See
+  [Web-augmented answers](#web-augmented-answers) below.
 
 ## Dependencies
 
@@ -106,6 +109,100 @@ Retrieved:
   "searches": 2
 }
 ```
+
+## Web-augmented answers
+
+By default `ask` is corpus-only. Passing `--web` (or setting `[web].default = true` in
+`kirby.toml`) gives the model two extra tools alongside `search_corpus`:
+
+- **`web_search(query)`** — queries a SearXNG instance (`[web].base_url`) or, when `base_url` is
+  empty, scrapes DuckDuckGo's HTML results page as a fallback. Returns up to `[web].max_results`
+  `(title, url, snippet)` hits, registered as passages the same way corpus hits are.
+- **`fetch_page(url)`** — fetches a page's main text (byte-capped at `[web].fetch_bytes`,
+  truncated to `[web].fetch_chars` characters) and upgrades the matching passage's snippet to the
+  full extracted text.
+
+The system prompt tells the model to **prefer the corpus** and only reach for the web when the
+corpus genuinely doesn't cover the question — `search_corpus` stays the first tool it's nudged
+toward; `web_search`/`fetch_page` are there for when the answer needs something current or simply
+outside the indexed corpus. Web passages are numbered into the same global registry as corpus
+passages and cited with `[n]` exactly like local ones.
+
+**Per-query override:** `[web].default` sets the baseline (`false` out of the box); `--web` turns
+web tools on for one query regardless of the baseline, `--no-web` forces corpus-only for one query
+even if `[web].default = true`. `--web` and `--no-web` are mutually exclusive in effect — `--no-web`
+wins if both are somehow set.
+
+### `[web]` config
+
+```toml
+[web]
+base_url    = "https://xng.castletcp.com"   # SearXNG instance; empty → DuckDuckGo HTML scrape fallback
+default     = false                          # baseline: web tools off unless --web overrides
+max_results = 5                              # results returned per web_search call
+allow_hosts = []                             # extra hostnames fetch_page may reach (bypasses the SSRF block, e.g. for a trusted internal host)
+fetch_bytes = 2000000                        # cap on raw bytes downloaded per fetch_page (2 MB)
+fetch_chars = 4000                           # cap on extracted text characters fed to the model
+```
+
+`kirby bench`'s `research` method reads its own `[bench.search]` table (same shape, separate
+config), but both commands call the same underlying `web_search`/`fetch_page`/parsers in
+`src/websearch.rs` — a shared module, no new crate dependency.
+
+### `[local]` vs `[web]` citations
+
+Every source in the `Sources:` list is tagged with where it came from. Corpus passages show a
+retrieval score; web passages don't have one (it'd be meaningless outside the corpus's ranking), so
+that field is simply omitted:
+
+```
+$ kirby ask "how does our retry backoff compare to the latest Rust stdlib guidance" --web
+Our retry backoff uses exponential delay with jitter [1], which matches current guidance
+recommending jittered backoff to avoid thundering-herd retries [2].
+
+Sources:
+  [1] [local] src/net.rs  "retry backoff implementation"  (0.041)
+  [2] [web] https://blog.rust-lang.org/example-post  "Backoff strategies for reliable clients"
+
+(2 source(s) · 2 search(es))
+```
+
+`--json` sources gain a `"kind"` field (`"local"` or `"web"`) instead of the bracket tag; web
+sources still have a `"score"` key for shape stability, but it's always `0.0`:
+
+```json
+{
+  "answer": "Our retry backoff uses exponential delay with jitter [1], which matches ... [2].",
+  "grounded": true,
+  "sources": [
+    { "n": 1, "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
+    { "n": 2, "kind": "web", "source": "https://blog.rust-lang.org/example-post", "title": "Backoff strategies for reliable clients", "score": 0.0 }
+  ],
+  "searches": 2
+}
+```
+
+`--show-context` tags retrieved-but-uncited passages the same way: `[n] [local|web] source — snippet`.
+
+### Fail-soft & safety
+
+- **Web off** (default, or `--no-web`) — behaves exactly as before web support existed: `ask` is
+  corpus-only, no `web_search`/`fetch_page` tools are offered, no network call beyond the
+  configured LLM and retrieval endpoints.
+- **`fetch_page` is SSRF-guarded** — every URL is checked with `serve::url_is_allowed` before
+  fetching: literal or resolved private/loopback/link-local/metadata IPs are blocked unless the
+  host is explicitly listed in `[web].allow_hosts`. Fetches are also capped in bytes downloaded
+  (`fetch_bytes`) and characters kept (`fetch_chars`).
+- **Web search errors never abort the loop** — a failed/unreachable SearXNG, a DuckDuckGo scrape
+  that returns nothing, or a blocked/failing `fetch_page` all degrade to an empty result or a
+  `"Blocked: ..."` / `"Fetch failed: ..."` tool response, not a crash; the model just tries again or
+  falls back to the corpus.
+
+### Transient — not persisted
+
+Pages fetched via `fetch_page` (and results returned by `web_search`) are cited **for that one
+answer only**. They are never written to `data/index` — a web-augmented `ask` doesn't grow your
+corpus; run `kirby fetch`/`kirby index` yourself if a fetched page is worth keeping.
 
 ## Not-found flow
 
@@ -220,6 +317,9 @@ ASK_API_KEY=
 - Malformed tool-call arguments → that `search_corpus` call yields an empty result (never panics);
   the loop continues.
 - `max_rounds` reached without a final answer → treated as `NotFound`.
+- Web mode: an unreachable SearXNG/DuckDuckGo, a blocked URL, or a failed fetch all return a
+  string tool result (`"(no web results)"` / `"Blocked: ..."` / `"Fetch failed: ..."`), never an
+  error that aborts the loop — same fail-soft posture as retrieval.
 
 ## Testing
 
@@ -238,13 +338,14 @@ chat machinery is the same shared `llm::chat_turn` `kirby bench` already uses (e
   by manual smoke testing against a live endpoint, not unit tests — the testable logic underneath
   it (`answer`, `answer_ungrounded`, `parse_citations`, `cited_sources`, `parse_choice`) is fully
   covered.
+- Web mode is covered the same way, offline: `web_search` against a localhost mock standing in for
+  SearXNG (registers a `Web` passage from the JSON result), and a full `answer` run where the model
+  scripts `web_search` → `fetch_page` → cited answer against two localhost mocks (search + the
+  fetched page), asserting the cited source is tagged `SourceKind::Web`.
 
 ## Out of scope (follow-ups)
 
 - **Token streaming** — `ask` is non-streaming (v1); the tool-loop + citation mapping were simpler
   to get right first.
-- **Web-augmented answers** — giving `ask` the `web_search`/`fetch_page` tools too (they already
-  exist in `bench`, backed by the SearXNG instance at `https://xng.castletcp.com` when
-  `[bench.search].base_url` is set), so it can research beyond the corpus.
 - **Conversational memory** (multi-turn `ask` sessions), cross-encoder re-ranking of passages
   before synthesis, and per-source answer filters.

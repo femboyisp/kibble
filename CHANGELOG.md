@@ -5,6 +5,15 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Web-augmented `ask` — `kirby ask --web`
+
+- **`kirby ask "<q>" [--web] [--no-web]`** gives the model `web_search` + `fetch_page` tools
+  (shared `websearch` module, SearXNG or DuckDuckGo) alongside `search_corpus`, so it answers
+  from the corpus first and the live web when needed. Citations tag **[local]** vs **[web]**
+  (`--json` sources gain `"kind"`). `[web]` config (`default`, `base_url`, `max_results`,
+  `allow_hosts`, fetch caps); web off = corpus-only (unchanged). `fetch_page` stays SSRF-guarded
+  + capped. No new crate dep; offline tests via localhost mocks. `bench` reuses the same `websearch` module.
+
 ## Ask layer — agentic grounded RAG (`kirby ask`)
 
 - **`kirby ask "<q>" [--k N] [--json] [--chance] [--show-context]`** answers questions grounded in

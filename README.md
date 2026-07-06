@@ -46,7 +46,7 @@ kirby pack                  # package the build output into a Kaggle dataset bun
 kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leakage, balance); gate CI
 kirby index [path]          # build the retrieval index (chunks + embeddings + BM25)
 kirby search "<q>" [--k N]  # hybrid semantic + BM25 search over the index
-kirby ask "<q>" [--k N]     # grounded, cited RAG answer over the index (agentic search)
+kirby ask "<q>" [--k N] [--web]  # grounded, cited RAG answer over the index (agentic search; --web adds live web search)
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
@@ -252,17 +252,32 @@ temperature = 0.2
 max_tokens  = 1024
 k           = 6            # passages per search_corpus call
 max_rounds  = 3            # agentic search iterations
+
+[web]
+base_url    = "https://xng.castletcp.com"   # SearXNG instance; empty → DuckDuckGo scrape fallback
+default     = false                          # web tools off unless --web overrides
+max_results = 5
+allow_hosts = []
+fetch_bytes = 2000000
+fetch_chars = 4000
 ```
 
 ```bash
 kirby ask "how does the retry backoff work"
 kirby ask "what's the SSRF guard policy" --k 8 --json
 kirby ask "who wrote the original BASIC interpreter" --chance
+kirby ask "what changed in the latest Rust release" --web
 ```
 
+`--web` (or `[web].default = true`) additionally gives the model `web_search`/`fetch_page` tools —
+it prefers the corpus and only reaches the web when needed; `--no-web` forces corpus-only for one
+query. Citations are tagged **`[local]`** vs **`[web]`** in the `Sources:` list (`--json` gets a
+`"kind"` field); fetched pages are cited for that answer only, never added to `data/index`.
+
 Key comes from `ASK_API_KEY` / `OPENAI_API_KEY` (env only). No new crate dep; deterministic
-offline tests via a scripted-chat seam. See `docs/ASK.md` for the agentic loop, the not-found
-flow, and output examples (found / not-found / `--chance`).
+offline tests via a scripted-chat seam and localhost mocks for web mode. See `docs/ASK.md` for the
+agentic loop, the not-found flow, web-augmented answers, and output examples (found / not-found /
+`--chance`).
 
 ## Bench (model benchmarks)
 
