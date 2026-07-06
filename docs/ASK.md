@@ -12,13 +12,14 @@ It reuses the `retrieve` layer (`kirby index` / `kirby search`) for retrieval an
 OpenAI-compatible chat helper (`src/llm.rs`, also used by `kirby bench`) for the model calls — no
 new crate dependency.
 
-## `kirby ask "<question>" [--k N] [--json] [--chance] [--show-context] [--web] [--no-web]`
+## `kirby ask "<question>" [--k N] [--json] [--chance] [--show-context] [--web] [--no-web] [--stream] [--no-stream]`
 
 ```bash
 kirby ask "how does the retry backoff work"
 kirby ask "what's the SSRF guard policy" --k 8 --json
 kirby ask "who wrote the original BASIC interpreter" --chance
 kirby ask "what changed in the latest Rust release" --web
+kirby ask "how does the retry backoff work" --no-stream
 ```
 
 - `--k N` — passages retrieved per `search_corpus` call (default `[ask].k`, 6).
@@ -29,6 +30,8 @@ kirby ask "what changed in the latest Rust release" --web
   ones actually cited in the answer.
 - `--web` / `--no-web` — force web tools on/off for this query, overriding `[web].default`. See
   [Web-augmented answers](#web-augmented-answers) below.
+- `--stream` / `--no-stream` — force token streaming on/off for this query, overriding
+  `[ask].stream`. See [Streaming](#streaming) below.
 
 ## Dependencies
 
@@ -109,6 +112,45 @@ Retrieved:
   "searches": 2
 }
 ```
+
+## Streaming
+
+`kirby ask` streams the answer **token-by-token** to the terminal as the model generates it,
+instead of waiting for the full response and printing it all at once.
+
+- **Config:** `[ask].stream` (default `true`). **Per-query override:** `--stream` forces streaming
+  on, `--no-stream` forces it off, regardless of the config default.
+- **Active only when it's safe to interleave with a terminal:** streaming actually happens only
+  when stdout is a TTY **and** `--json` isn't set. Piped output (`| cat`, `| tee`, redirected to a
+  file) and `--json` output **always buffer** the full answer before printing — interleaving
+  partial tokens into a JSON document or a non-interactive pipe would corrupt it, so those cases
+  fall back to the same one-shot printing `ask` has always done.
+- **Only *when* text appears, not *what* appears.** Streaming is purely a presentation change: the
+  same agentic loop, the same `[n]` citations, the same `Sources:` list and JSON shape come out
+  either way — only whether the answer's prose appears incrementally as it's generated versus all
+  at once at the end.
+- **Activity notes during tool rounds.** While streaming, `ask` prints short progress notes to
+  **stderr** (not stdout, so they never mix into piped/redirected answer text) each time it invokes
+  a tool during the agentic loop:
+
+  ```
+    ⋯ searching corpus: "retry backoff"
+    ⋯ web search: "rust stdlib backoff guidance"
+    ⋯ fetch: https://blog.rust-lang.org/example-post
+  ```
+
+  These notes only print when streaming is active (TTY, no `--json`) — the non-streaming path stays
+  silent during tool rounds, same as before.
+
+**Under the hood:** a new `llm::chat_turn_stream` sends `stream: true` and reads the response as
+Server-Sent Events via `reqwest::Response::chunk()` (no new crate dependency), accumulating content
+deltas (forwarded live to the terminal) and tool-call deltas, and returns the same
+`(Option<String>, Vec<ToolCall>)` shape as the non-streaming `chat_turn` — so the tool-call loop,
+citation parsing, and `NOTFOUND` classification are all unchanged.
+
+**Follow-ups (tracked, not yet done):** streaming isn't wired into `kirby bench`'s latency
+measurements yet (#21), and `--json` output doesn't stream incrementally even under a TTY — it
+always buffers (#22).
 
 ## Web-augmented answers
 
@@ -284,6 +326,7 @@ temperature = 0.2                                # default
 max_tokens  = 1024                               # default
 k           = 6                                  # default — passages per search_corpus call
 max_rounds  = 3                                  # default — agentic search iterations (bounds total chat turns)
+stream      = true                               # default — stream the answer token-by-token (TTY + non-JSON only); see Streaming
 ```
 
 - `base_url` — empty by default; unlike `[understand.embed]`/`[bench.model]`, an empty `base_url`
@@ -295,6 +338,8 @@ max_rounds  = 3                                  # default — agentic search it
 - `k` — overridable per-invocation with `--k`.
 - `max_rounds` — the ceiling on chat turns (seed search doesn't count against it); reaching it
   without a final textual answer is treated as `NotFound`.
+- `stream` — overridable per-invocation with `--stream`/`--no-stream`; effective streaming also
+  requires stdout to be a TTY and `--json` to be unset (see [Streaming](#streaming)).
 
 **Auth:** the API key comes from the `ASK_API_KEY` environment variable, falling back to
 `OPENAI_API_KEY`. Keys are **env-only** — never read from `kirby.toml`. When set, it's sent as a
@@ -342,10 +387,15 @@ chat machinery is the same shared `llm::chat_turn` `kirby bench` already uses (e
   SearXNG (registers a `Web` passage from the JSON result), and a full `answer` run where the model
   scripts `web_search` → `fetch_page` → cited answer against two localhost mocks (search + the
   fetched page), asserting the cited source is tagged `SourceKind::Web`.
+- `llm::chat_turn_stream` is tested against a localhost mock serving a canned SSE body split across
+  multiple frames (content deltas plus a tool-call split mid-argument across two frames),
+  asserting both the pieces delivered live to the `on_content` callback and the final accumulated
+  `(content, tool_calls)` match — same offline, no-new-dependency approach as the rest of `ask`.
 
 ## Out of scope (follow-ups)
 
-- **Token streaming** — `ask` is non-streaming (v1); the tool-loop + citation mapping were simpler
-  to get right first.
+- **Streaming for `bench`'s latency measurements** — tracked as #21.
+- **`--json` streaming** — `--json` output always buffers today, even on a TTY; incremental JSON
+  streaming (e.g. NDJSON deltas) is tracked as #22.
 - **Conversational memory** (multi-turn `ask` sessions), cross-encoder re-ranking of passages
   before synthesis, and per-source answer filters.

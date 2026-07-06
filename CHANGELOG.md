@@ -5,6 +5,15 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## `ask` token streaming — `kirby ask` streams live
+
+- `kirby ask` now **streams the answer token-by-token** to the terminal as the model generates it
+  (`[ask].stream`, default on; `--stream`/`--no-stream`; active only on a TTY and not `--json`).
+  During tool rounds it prints stderr activity notes (`⋯ searching corpus …`). New `llm::chat_turn_stream`
+  (SSE via `reqwest::Response::chunk()` — no new dep) accumulates content + tool-call deltas and returns
+  the same shape as `chat_turn`, so citations/loop are unchanged. Follow-ups: bench streaming (#21),
+  `--json` streaming (#22).
+
 ## Web-augmented `ask` — `kirby ask --web`
 
 - **`kirby ask "<q>" [--web] [--no-web]`** gives the model `web_search` + `fetch_page` tools
