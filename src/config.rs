@@ -476,17 +476,12 @@ fn d_web_fetch_chars() -> usize { 4000 }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct WebConfig {
-    #[allow(dead_code)]
     #[serde(default)] pub base_url: String,
     #[allow(dead_code)]
     #[serde(default)] pub default: bool,
-    #[allow(dead_code)]
     #[serde(default = "d_web_max_results")] pub max_results: usize,
-    #[allow(dead_code)]
     #[serde(default)] pub allow_hosts: Vec<String>,
-    #[allow(dead_code)]
     #[serde(default = "d_web_fetch_bytes")] pub fetch_bytes: u64,
-    #[allow(dead_code)]
     #[serde(default = "d_web_fetch_chars")] pub fetch_chars: usize,
 }
 impl Default for WebConfig {
