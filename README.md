@@ -274,10 +274,14 @@ it prefers the corpus and only reaches the web when needed; `--no-web` forces co
 query. Citations are tagged **`[local]`** vs **`[web]`** in the `Sources:` list (`--json` gets a
 `"kind"` field); fetched pages are cited for that answer only, never added to `data/index`.
 
+Answers **stream token-by-token** in a terminal as the model generates them (`[ask].stream`,
+default on; `--no-stream` to disable, `--stream` to force it) — piped output and `--json` always
+buffer instead.
+
 Key comes from `ASK_API_KEY` / `OPENAI_API_KEY` (env only). No new crate dep; deterministic
 offline tests via a scripted-chat seam and localhost mocks for web mode. See `docs/ASK.md` for the
-agentic loop, the not-found flow, web-augmented answers, and output examples (found / not-found /
-`--chance`).
+agentic loop, the not-found flow, web-augmented answers, streaming, and output examples (found /
+not-found / `--chance`).
 
 ## Bench (model benchmarks)
 

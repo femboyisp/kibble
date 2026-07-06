@@ -158,6 +158,12 @@ enum Command {
         /// Force corpus-only (overrides [web].default).
         #[arg(long = "no-web")]
         no_web: bool,
+        /// Force streaming the answer token-by-token (overrides [ask].stream).
+        #[arg(long)]
+        stream: bool,
+        /// Force buffered (non-streamed) output.
+        #[arg(long = "no-stream")]
+        no_stream: bool,
     },
 }
 
@@ -356,8 +362,8 @@ async fn main() {
                 }
             }
         }
-        Command::Ask { query, k, json, chance, show_context, web, no_web } => {
-            ask::run(std::path::Path::new("."), &query, k, json, chance, show_context, web, no_web).await.expect("ask");
+        Command::Ask { query, k, json, chance, show_context, web, no_web, stream, no_stream } => {
+            ask::run(std::path::Path::new("."), &query, k, json, chance, show_context, web, no_web, stream, no_stream).await.expect("ask");
         }
     }
 }
