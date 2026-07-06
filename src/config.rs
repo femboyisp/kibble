@@ -477,7 +477,6 @@ fn d_web_fetch_chars() -> usize { 4000 }
 #[derive(Debug, Deserialize, Clone)]
 pub struct WebConfig {
     #[serde(default)] pub base_url: String,
-    #[allow(dead_code)]
     #[serde(default)] pub default: bool,
     #[serde(default = "d_web_max_results")] pub max_results: usize,
     #[serde(default)] pub allow_hosts: Vec<String>,
@@ -522,7 +521,6 @@ pub struct KirbyConfig {
     pub index: IndexConfig,
     #[serde(default)]
     pub ask: AskConfig,
-    #[allow(dead_code)]
     #[serde(default)]
     pub web: WebConfig,
 }

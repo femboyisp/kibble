@@ -223,17 +223,19 @@ async fn run_web_search(ctx: &WebCtx, query: &str, registry: &mut Vec<Passage>, 
 /// fetch_page tool: fetch the page, register/upgrade a Web passage for the url, return the block.
 async fn run_fetch_page(ctx: &WebCtx, url: &str, registry: &mut Vec<Passage>, seen: &mut HashMap<String, usize>) -> String {
     let text = crate::websearch::fetch_page(&ctx.client, url, &ctx.cfg.allow_hosts, ctx.cfg.fetch_bytes, ctx.cfg.fetch_chars).await;
-    let n = if let Some(&n) = seen.get(url) {
-        registry[n - 1].text = text.clone(); // upgrade snippet → full page text
-        n
+    let ok = !text.starts_with("Blocked:") && !text.starts_with("Fetch failed:");
+    if let Some(&n) = seen.get(url) {
+        if ok {
+            registry[n - 1].text = text.clone(); // upgrade snippet → full page text
+        }
+        let p = &registry[n - 1];
+        format!("[{}] {}\n{}", p.n, p.source, p.text)
     } else {
         let n = registry.len() + 1;
         registry.push(Passage { n, kind: SourceKind::Web, source: url.to_string(), title: url.to_string(), text: text.clone(), score: 0.0 });
         seen.insert(url.to_string(), n);
-        n
-    };
-    let p = &registry[n - 1];
-    format!("[{}] {}\n{}", p.n, p.source, p.text)
+        format!("[{n}] {url}\n{text}")
+    }
 }
 
 fn classify(content: Option<String>, registry: &[Passage], searches: usize) -> Outcome {
@@ -639,6 +641,33 @@ mod tests {
                 assert_eq!(sources.len(), 1);
                 assert_eq!(sources[0].kind, SourceKind::Web);
                 assert!(sources[0].source.contains("127.0.0.1"));
+            }
+            _ => panic!("expected Answered"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn answer_mixes_corpus_and_web_sources() {
+        // Question matches the corpus doc, so the seed search_corpus registers fox.md as [1].
+        let dir = temp_index("mixed").await;
+        let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
+        let sx_json = r#"{"results":[{"title":"Fox Facts","url":"https://example.com/fox","content":"foxes are canids"}]}"#.to_string();
+        let sx = mock_http(sx_json);
+        let ctx = WebCtx { client: reqwest::Client::new(), cfg: crate::config::WebConfig { base_url: sx, ..Default::default() } };
+        // turn0 → web_search("fox facts"); turn1 → answer citing both [1] (corpus) and [2] (web).
+        let chat = ScriptedChat::new(vec![
+            (None, vec![crate::llm::ToolCall { id: "c1".into(), name: "web_search".into(), arguments: "{\"query\":\"fox facts\"}".into() }]),
+            (Some("Foxes jump [1] and are canids [2].".into()), vec![]),
+        ]);
+        let out = answer(&chat, &dir, &cfg, "fox", Some(&ctx)).await.unwrap();
+        match out {
+            Outcome::Answered { sources, .. } => {
+                assert_eq!(sources.len(), 2);
+                assert_eq!(sources[0].kind, SourceKind::Corpus);
+                assert_eq!(sources[0].n, 1);
+                assert_eq!(sources[1].kind, SourceKind::Web);
+                assert_eq!(sources[1].n, 2);
             }
             _ => panic!("expected Answered"),
         }
