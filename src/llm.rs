@@ -70,20 +70,20 @@ pub async fn chat_turn_stream<F: FnMut(&str)>(
     let mut resp = req.send().await.and_then(|r| r.error_for_status())
         .map_err(|e| std::io::Error::other(format!("chat stream request: {e}")))?;
 
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::new();
     let mut content = String::new();
     // index -> (id, name, accumulated arguments)
     let mut tcs: std::collections::BTreeMap<usize, (String, String, String)> = std::collections::BTreeMap::new();
 
     'outer: while let Some(chunk) = resp.chunk().await.map_err(|e| std::io::Error::other(format!("chat stream body: {e}")))? {
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(nl) = buf.find('\n') {
-            let line: String = buf[..nl].trim().to_string();
-            buf.drain(..=nl);
+        buf.extend_from_slice(&chunk);
+        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+            let line_cow = String::from_utf8_lossy(&line_bytes);
+            let line = line_cow.trim();
             let Some(data) = line.strip_prefix("data:") else { continue };
             let data = data.trim();
             if data == "[DONE]" {
-                buf.clear();
                 break 'outer;
             }
             if data.is_empty() {
@@ -206,5 +206,18 @@ mod tests {
         assert_eq!(calls[0].name, "search_corpus");
         assert_eq!(calls[0].id, "c1");
         assert_eq!(calls[0].arguments, "{\"query\":\"x\"}"); // reassembled across frames
+    }
+
+    #[tokio::test]
+    async fn chat_turn_stream_preserves_multibyte() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"café \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"日本語\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ).to_string();
+        let base = mock_sse(body);
+        let client = reqwest::Client::new();
+        let (content, _) = chat_turn_stream(&client, &base, "m", "", &[serde_json::json!({"role":"user","content":"x"})], None, 0.0, 64, |_| {}).await.unwrap();
+        assert_eq!(content.as_deref(), Some("café 日本語"));
     }
 }

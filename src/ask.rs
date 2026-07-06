@@ -96,10 +96,33 @@ impl Chat for EndpointChat {
     async fn turn(&self, messages: &[serde_json::Value], tools: Option<&serde_json::Value>)
         -> io::Result<(Option<String>, Vec<crate::llm::ToolCall>)> {
         if self.stream {
-            crate::llm::chat_turn_stream(
+            use std::cell::RefCell;
+            let held = RefCell::new(String::new());
+            let live = RefCell::new(false);
+            let (content, calls) = crate::llm::chat_turn_stream(
                 &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.temperature, self.max_tokens,
-                |piece| { print!("{piece}"); let _ = std::io::stdout().flush(); },
-            ).await
+                |piece| {
+                    if *live.borrow() {
+                        print!("{piece}");
+                        let _ = std::io::stdout().flush();
+                        return;
+                    }
+                    held.borrow_mut().push_str(piece);
+                    let diverged = { let h = held.borrow(); !"NOTFOUND".starts_with(h.trim_start()) };
+                    if diverged {
+                        print!("{}", held.borrow());
+                        let _ = std::io::stdout().flush();
+                        held.borrow_mut().clear();
+                        *live.borrow_mut() = true;
+                    }
+                },
+            ).await?;
+            // Stream ended while still holding a NOTFOUND-prefix: show it only if it's a real (non-sentinel) short answer.
+            if !*live.borrow() && content.as_deref().map(str::trim) != Some("NOTFOUND") {
+                print!("{}", held.borrow());
+                let _ = std::io::stdout().flush();
+            }
+            Ok((content, calls))
         } else {
             let (content, calls, _tok, _ms) = crate::llm::chat_turn(
                 &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.temperature, self.max_tokens,
@@ -359,7 +382,8 @@ fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, s
             return;
         }
         if streamed {
-            println!();          // separate the streamed body from Sources
+            println!();          // end the streamed body's line
+            println!();          // blank separator before Sources, matching the buffered path
         } else {
             println!("{answer}\n");
         }
@@ -391,7 +415,13 @@ fn read_line(prompt: &str) -> String {
     s.trim().to_string()
 }
 
-async fn try_chance<C: Chat>(chat: &C, question: &str, json: bool) -> io::Result<()> {
+async fn try_chance<C: Chat>(chat: &C, question: &str, json: bool, streamed: bool) -> io::Result<()> {
+    if streamed {
+        eprintln!("⚠ Not in your corpus — general knowledge (may be wrong):");
+        let _ = answer_ungrounded(chat, question).await?;   // streams live to stdout
+        println!();                                          // end the streamed line
+        return Ok(());
+    }
     let a = answer_ungrounded(chat, question).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&serde_json::json!({
@@ -450,7 +480,7 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
             }
             Outcome::NotFound { searches } => {
                 if chance {
-                    return try_chance(&chat, &question, json).await;
+                    return try_chance(&chat, &question, json, stream_on).await;
                 }
                 if !std::io::stdin().is_terminal() || json {
                     print_not_found_options(json, *searches);
@@ -479,7 +509,7 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
                         let more = read_line("  add detail: ");
                         question = format!("{question} {more}");
                     }
-                    Choice::Chance => return try_chance(&chat, &question, json).await,
+                    Choice::Chance => return try_chance(&chat, &question, json, stream_on).await,
                     Choice::Quit | Choice::Unknown => {
                         print_not_found_options(json, *searches);
                         return Ok(());
