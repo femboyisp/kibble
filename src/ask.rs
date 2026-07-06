@@ -341,14 +341,17 @@ fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, s
         if !sources.is_empty() {
             println!("Sources:");
             for s in sources {
-                println!("  [{}] [{}] {}  \"{}\"  ({:.3})", s.n, kind_label(s.kind), s.source, s.title, s.score);
+                match s.kind {
+                    SourceKind::Corpus => println!("  [{}] [local] {}  \"{}\"  ({:.3})", s.n, s.source, s.title, s.score),
+                    SourceKind::Web => println!("  [{}] [web] {}  \"{}\"", s.n, s.source, s.title),
+                }
             }
         }
         if show_context {
             println!("\nRetrieved:");
             for p in retrieved {
                 let snip: String = p.text.chars().take(100).collect();
-                println!("  [{}] {} — {}", p.n, p.source, snip.replace('\n', " "));
+                println!("  [{}] [{}] {} — {}", p.n, kind_label(p.kind), p.source, snip.replace('\n', " "));
             }
         }
         println!("\n({} source(s) · {searches} search(es))", sources.len());
@@ -389,7 +392,8 @@ fn print_not_found_options(json: bool, searches: usize) {
     }
 }
 
-pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool) -> io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool, web_flag: bool, no_web_flag: bool) -> io::Result<()> {
     let full = crate::config::load_config(&repo_root.join("kirby.toml"));
     let mut cfg = full.ask;
     if let Some(k) = k { cfg.k = k; }
@@ -399,9 +403,19 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
     let proxy = full.network.proxy;
     let chat = EndpointChat::new(&cfg, proxy.as_deref())?;
 
+    let web_on = if no_web_flag { false } else if web_flag { true } else { full.web.default };
+    let webctx = if web_on {
+        Some(WebCtx {
+            client: crate::net::build_client(proxy.as_deref()).map_err(|e| io::Error::other(e.to_string()))?,
+            cfg: full.web.clone(),
+        })
+    } else {
+        None
+    };
+
     let mut question = question.to_string();
     loop {
-        let out = answer(&chat, repo_root, &cfg, &question, None).await?;
+        let out = answer(&chat, repo_root, &cfg, &question, webctx.as_ref()).await?;
         match &out {
             Outcome::Answered { searches, .. } => {
                 print_answer(&out, true, json, show_context, *searches);
