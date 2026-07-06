@@ -76,9 +76,10 @@ pub struct EndpointChat {
     key: String,
     temperature: f64,
     max_tokens: usize,
+    stream: bool,
 }
 impl EndpointChat {
-    pub fn new(cfg: &AskConfig, proxy: Option<&str>) -> io::Result<Self> {
+    pub fn new(cfg: &AskConfig, proxy: Option<&str>, stream: bool) -> io::Result<Self> {
         let client = crate::net::build_client(proxy).map_err(|e| io::Error::other(e.to_string()))?;
         Ok(EndpointChat {
             client,
@@ -87,16 +88,24 @@ impl EndpointChat {
             key: crate::llm::env_key(&["ASK_API_KEY", "OPENAI_API_KEY"]),
             temperature: cfg.temperature,
             max_tokens: cfg.max_tokens,
+            stream,
         })
     }
 }
 impl Chat for EndpointChat {
     async fn turn(&self, messages: &[serde_json::Value], tools: Option<&serde_json::Value>)
         -> io::Result<(Option<String>, Vec<crate::llm::ToolCall>)> {
-        let (content, calls, _tok, _ms) = crate::llm::chat_turn(
-            &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.temperature, self.max_tokens,
-        ).await?;
-        Ok((content, calls))
+        if self.stream {
+            crate::llm::chat_turn_stream(
+                &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.temperature, self.max_tokens,
+                |piece| { print!("{piece}"); let _ = std::io::stdout().flush(); },
+            ).await
+        } else {
+            let (content, calls, _tok, _ms) = crate::llm::chat_turn(
+                &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.temperature, self.max_tokens,
+            ).await?;
+            Ok((content, calls))
+        }
     }
 }
 
@@ -250,7 +259,7 @@ fn classify(content: Option<String>, registry: &[Passage], searches: usize) -> O
 
 /// Agentic grounded answer: seed a search, let the model search more (≤ max_rounds),
 /// then return a cited answer or NotFound.
-pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, question: &str, web: Option<&WebCtx>) -> io::Result<Outcome> {
+pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, question: &str, web: Option<&WebCtx>, progress: bool) -> io::Result<Outcome> {
     let tools = {
         let mut t = search_tool();
         if web.is_some() {
@@ -287,18 +296,28 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
         for c in &calls {
             let result = match c.name.as_str() {
                 "search_corpus" => {
+                    let q = query_of(&c.arguments);
+                    if progress { eprintln!("  ⋯ searching corpus: {q:?}"); }
                     searches += 1;
-                    match run_search(repo_root, cfg, &query_of(&c.arguments), &mut registry, &mut seen).await {
+                    match run_search(repo_root, cfg, &q, &mut registry, &mut seen).await {
                         Ok(s) => s,
                         Err(e) => format!("search failed: {e}"),
                     }
                 }
                 "web_search" => match web {
-                    Some(ctx) => run_web_search(ctx, &query_of(&c.arguments), &mut registry, &mut seen).await,
+                    Some(ctx) => {
+                        let q = query_of(&c.arguments);
+                        if progress { eprintln!("  ⋯ web search: {q:?}"); }
+                        run_web_search(ctx, &q, &mut registry, &mut seen).await
+                    }
                     None => "web is disabled".to_string(),
                 },
                 "fetch_page" => match web {
-                    Some(ctx) => run_fetch_page(ctx, &url_of(&c.arguments), &mut registry, &mut seen).await,
+                    Some(ctx) => {
+                        let u = url_of(&c.arguments);
+                        if progress { eprintln!("  ⋯ fetch: {u}"); }
+                        run_fetch_page(ctx, &u, &mut registry, &mut seen).await
+                    }
                     None => "web is disabled".to_string(),
                 },
                 other => format!("Unknown tool: {other}"),
@@ -328,7 +347,7 @@ fn kind_label(kind: SourceKind) -> &'static str {
     }
 }
 
-fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize) {
+fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize, streamed: bool) {
     if let Outcome::Answered { answer, sources, retrieved, .. } = out {
         if json {
             let arr: Vec<serde_json::Value> = sources.iter().map(|s| serde_json::json!({
@@ -339,7 +358,11 @@ fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, s
             })).unwrap());
             return;
         }
-        println!("{answer}\n");
+        if streamed {
+            println!();          // separate the streamed body from Sources
+        } else {
+            println!("{answer}\n");
+        }
         if !sources.is_empty() {
             println!("Sources:");
             for s in sources {
@@ -403,7 +426,7 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
         return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
     }
     let proxy = full.network.proxy;
-    let chat = EndpointChat::new(&cfg, proxy.as_deref())?;
+    let chat = EndpointChat::new(&cfg, proxy.as_deref(), false)?;
 
     let web_on = if no_web_flag { false } else if web_flag { true } else { full.web.default };
     let webctx = if web_on {
@@ -417,10 +440,10 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
 
     let mut question = question.to_string();
     loop {
-        let out = answer(&chat, repo_root, &cfg, &question, webctx.as_ref()).await?;
+        let out = answer(&chat, repo_root, &cfg, &question, webctx.as_ref(), false).await?;
         match &out {
             Outcome::Answered { searches, .. } => {
-                print_answer(&out, true, json, show_context, *searches);
+                print_answer(&out, true, json, show_context, *searches, false);
                 return Ok(());
             }
             Outcome::NotFound { searches } => {
@@ -536,7 +559,7 @@ mod tests {
         let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
         // seed search(question="fox") finds fox.md as [1]; model answers citing [1].
         let chat = ScriptedChat::new(vec![(Some("Foxes jump [1].".into()), vec![])]);
-        let out = answer(&chat, &dir, &cfg, "fox", None).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "fox", None, false).await.unwrap();
         match out {
             Outcome::Answered { answer, sources, searches, .. } => {
                 assert_eq!(answer, "Foxes jump [1].");
@@ -558,7 +581,7 @@ mod tests {
             (None, vec![tc("fox")]),
             (Some("The fox jumps [1].".into()), vec![]),
         ]);
-        let out = answer(&chat, &dir, &cfg, "animal that jumps", None).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "animal that jumps", None, false).await.unwrap();
         match out {
             Outcome::Answered { searches, sources, .. } => {
                 assert!(searches >= 2);
@@ -574,7 +597,7 @@ mod tests {
         let dir = temp_index("nf").await;
         let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
         let chat = ScriptedChat::new(vec![(Some("NOTFOUND".into()), vec![])]);
-        let out = answer(&chat, &dir, &cfg, "quantum chromodynamics", None).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "quantum chromodynamics", None, false).await.unwrap();
         assert!(matches!(out, Outcome::NotFound { .. }));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -635,7 +658,7 @@ mod tests {
             (None, vec![crate::llm::ToolCall { id: "c2".into(), name: "fetch_page".into(), arguments: format!("{{\"url\":\"{page}\"}}") }]),
             (Some("It is 42 [1].".into()), vec![]),
         ]);
-        let out = answer(&chat, &dir, &cfg, "meaning of life", Some(&ctx)).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "meaning of life", Some(&ctx), false).await.unwrap();
         match out {
             Outcome::Answered { sources, .. } => {
                 assert_eq!(sources.len(), 1);
@@ -660,7 +683,7 @@ mod tests {
             (None, vec![crate::llm::ToolCall { id: "c1".into(), name: "web_search".into(), arguments: "{\"query\":\"fox facts\"}".into() }]),
             (Some("Foxes jump [1] and are canids [2].".into()), vec![]),
         ]);
-        let out = answer(&chat, &dir, &cfg, "fox", Some(&ctx)).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "fox", Some(&ctx), false).await.unwrap();
         match out {
             Outcome::Answered { sources, .. } => {
                 assert_eq!(sources.len(), 2);

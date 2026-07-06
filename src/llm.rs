@@ -52,7 +52,6 @@ pub async fn chat_turn(
 /// with each content delta as it arrives, and returns the accumulated
 /// `(content, tool_calls)` — the same shape as `chat_turn`.
 #[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // consumed by `ask` in Task 2
 pub async fn chat_turn_stream<F: FnMut(&str)>(
     client: &reqwest::Client, base_url: &str, model: &str, key: &str,
     messages: &[serde_json::Value], tools: Option<&serde_json::Value>,
