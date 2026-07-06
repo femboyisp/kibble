@@ -418,15 +418,17 @@ fn print_not_found_options(json: bool, searches: usize) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool, web_flag: bool, no_web_flag: bool) -> io::Result<()> {
+pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool, web_flag: bool, no_web_flag: bool, stream_flag: bool, no_stream_flag: bool) -> io::Result<()> {
     let full = crate::config::load_config(&repo_root.join("kirby.toml"));
     let mut cfg = full.ask;
     if let Some(k) = k { cfg.k = k; }
     if cfg.base_url.is_empty() {
         return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
     }
+    let stream_on = (if no_stream_flag { false } else if stream_flag { true } else { cfg.stream })
+        && std::io::stdout().is_terminal() && !json;
     let proxy = full.network.proxy;
-    let chat = EndpointChat::new(&cfg, proxy.as_deref(), false)?;
+    let chat = EndpointChat::new(&cfg, proxy.as_deref(), stream_on)?;
 
     let web_on = if no_web_flag { false } else if web_flag { true } else { full.web.default };
     let webctx = if web_on {
@@ -440,10 +442,10 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
 
     let mut question = question.to_string();
     loop {
-        let out = answer(&chat, repo_root, &cfg, &question, webctx.as_ref(), false).await?;
+        let out = answer(&chat, repo_root, &cfg, &question, webctx.as_ref(), stream_on).await?;
         match &out {
             Outcome::Answered { searches, .. } => {
-                print_answer(&out, true, json, show_context, *searches, false);
+                print_answer(&out, true, json, show_context, *searches, stream_on);
                 return Ok(());
             }
             Outcome::NotFound { searches } => {

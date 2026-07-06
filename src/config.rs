@@ -454,6 +454,7 @@ fn d_ask_temp() -> f64 { 0.2 }
 fn d_ask_max_tokens() -> usize { 1024 }
 fn d_ask_k() -> usize { 6 }
 fn d_ask_rounds() -> usize { 3 }
+fn d_ask_stream() -> bool { true }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct AskConfig {
@@ -463,10 +464,11 @@ pub struct AskConfig {
     #[serde(default = "d_ask_max_tokens")] pub max_tokens: usize,
     #[serde(default = "d_ask_k")] pub k: usize,
     #[serde(default = "d_ask_rounds")] pub max_rounds: usize,
+    #[serde(default = "d_ask_stream")] pub stream: bool,
 }
 impl Default for AskConfig {
     fn default() -> Self {
-        AskConfig { base_url: String::new(), model: d_ask_model(), temperature: d_ask_temp(), max_tokens: d_ask_max_tokens(), k: d_ask_k(), max_rounds: d_ask_rounds() }
+        AskConfig { base_url: String::new(), model: d_ask_model(), temperature: d_ask_temp(), max_tokens: d_ask_max_tokens(), k: d_ask_k(), max_rounds: d_ask_rounds(), stream: d_ask_stream() }
     }
 }
 
@@ -897,6 +899,14 @@ threshold = 0.7
         assert_eq!(c.web.base_url, "https://xng.example");
         assert!(c.web.default);
         assert_eq!(c.web.max_results, 3);
+    }
+
+    #[test]
+    fn ask_stream_defaults_true_and_parses() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert!(def.ask.stream);
+        let c: KirbyConfig = toml::from_str("[ask]\nstream=false\n").unwrap();
+        assert!(!c.ask.stream);
     }
 
     #[test]
