@@ -27,6 +27,7 @@ mod minhash;
 mod simhash;
 mod bench;
 mod llm;
+mod websearch;
 mod soul;
 mod mcp;
 mod crawl;
@@ -151,6 +152,12 @@ enum Command {
         /// Also print every retrieved passage.
         #[arg(long = "show-context")]
         show_context: bool,
+        /// Allow web tools (web_search/fetch_page) for this query.
+        #[arg(long)]
+        web: bool,
+        /// Force corpus-only (overrides [web].default).
+        #[arg(long = "no-web")]
+        no_web: bool,
     },
 }
 
@@ -349,8 +356,8 @@ async fn main() {
                 }
             }
         }
-        Command::Ask { query, k, json, chance, show_context } => {
-            ask::run(std::path::Path::new("."), &query, k, json, chance, show_context).await.expect("ask");
+        Command::Ask { query, k, json, chance, show_context, web, no_web } => {
+            ask::run(std::path::Path::new("."), &query, k, json, chance, show_context, web, no_web).await.expect("ask");
         }
     }
 }

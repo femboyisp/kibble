@@ -470,6 +470,25 @@ impl Default for AskConfig {
     }
 }
 
+fn d_web_max_results() -> usize { 5 }
+fn d_web_fetch_bytes() -> u64 { 2_000_000 }
+fn d_web_fetch_chars() -> usize { 4000 }
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct WebConfig {
+    #[serde(default)] pub base_url: String,
+    #[serde(default)] pub default: bool,
+    #[serde(default = "d_web_max_results")] pub max_results: usize,
+    #[serde(default)] pub allow_hosts: Vec<String>,
+    #[serde(default = "d_web_fetch_bytes")] pub fetch_bytes: u64,
+    #[serde(default = "d_web_fetch_chars")] pub fetch_chars: usize,
+}
+impl Default for WebConfig {
+    fn default() -> Self {
+        WebConfig { base_url: String::new(), default: false, max_results: d_web_max_results(), allow_hosts: Vec::new(), fetch_bytes: d_web_fetch_bytes(), fetch_chars: d_web_fetch_chars() }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct KirbyConfig {
     #[serde(default)]
@@ -502,6 +521,8 @@ pub struct KirbyConfig {
     pub index: IndexConfig,
     #[serde(default)]
     pub ask: AskConfig,
+    #[serde(default)]
+    pub web: WebConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -861,6 +882,21 @@ threshold = 0.7
         let cfg: KirbyConfig = toml::from_str("[crawl]\nmax_pages=10\ndelay_ms=0\n").unwrap();
         assert_eq!(cfg.crawl.max_pages, 10);
         assert_eq!(cfg.crawl.delay_ms, 0);
+    }
+
+    #[test]
+    fn web_config_defaults_and_parse() {
+        let def: KirbyConfig = toml::from_str("").unwrap();
+        assert_eq!(def.web.base_url, "");
+        assert!(!def.web.default);
+        assert_eq!(def.web.max_results, 5);
+        assert_eq!(def.web.fetch_bytes, 2_000_000);
+        assert_eq!(def.web.fetch_chars, 4000);
+
+        let c: KirbyConfig = toml::from_str("[web]\nbase_url=\"https://xng.example\"\ndefault=true\nmax_results=3\n").unwrap();
+        assert_eq!(c.web.base_url, "https://xng.example");
+        assert!(c.web.default);
+        assert_eq!(c.web.max_results, 3);
     }
 
     #[test]

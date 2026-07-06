@@ -6,10 +6,24 @@ use std::io;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 
+/// Where a passage came from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SourceKind {
+    Corpus,
+    Web,
+}
+
+/// Web-tools context threaded into `answer` when web mode is on.
+pub struct WebCtx {
+    pub client: reqwest::Client,
+    pub cfg: crate::config::WebConfig,
+}
+
 /// A retrieved passage, numbered across all search rounds.
 #[derive(Clone)]
 pub struct Passage {
     pub n: usize,
+    pub kind: SourceKind,
     pub source: String,
     pub title: String,
     pub text: String,
@@ -19,6 +33,7 @@ pub struct Passage {
 /// A cited source in the final answer.
 pub struct Source {
     pub n: usize,
+    pub kind: SourceKind,
     pub source: String,
     pub title: String,
     pub score: f32,
@@ -123,7 +138,7 @@ pub fn parse_citations(text: &str) -> Vec<usize> {
 /// Map cited numbers to their passages (skipping unknown numbers).
 pub fn cited_sources(cited: &[usize], registry: &[Passage]) -> Vec<Source> {
     cited.iter().filter_map(|&n| {
-        registry.iter().find(|p| p.n == n).map(|p| Source { n, source: p.source.clone(), title: p.title.clone(), score: p.score })
+        registry.iter().find(|p| p.n == n).map(|p| Source { n, kind: p.kind, source: p.source.clone(), title: p.title.clone(), score: p.score })
     }).collect()
 }
 
@@ -138,17 +153,26 @@ pub fn parse_choice(input: &str) -> Choice {
     }
 }
 
-const SYSTEM_PROMPT: &str = "You answer questions using ONLY the provided corpus passages. \
+const SYSTEM_PROMPT: &str = "You answer questions using ONLY the provided passages. \
 Cite every claim with the passage number in square brackets, e.g. [1]. \
 If the passages don't contain the answer, call the search_corpus tool with a better, more specific query and try again. \
 Only after genuinely trying and still not finding it, reply with exactly NOTFOUND and nothing else. \
 Never invent facts that aren't in the passages.";
+
+const WEB_ADDENDUM: &str = " You also have web_search and fetch_page tools. Prefer the corpus; only if it lacks the answer, use web_search then fetch_page to read a promising result. Web passages are numbered the same way — cite them with [n] too.";
 
 const GENERAL_PROMPT: &str = "Answer the question from your general knowledge, concisely.";
 
 fn query_of(args: &str) -> String {
     serde_json::from_str::<serde_json::Value>(args).ok()
         .and_then(|v| v.get("query").and_then(|q| q.as_str()).map(String::from))
+        .unwrap_or_default()
+}
+
+/// Extract the "url" string arg from a tool-call arguments JSON.
+fn url_of(args: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(args).ok()
+        .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(String::from))
         .unwrap_or_default()
 }
 
@@ -163,7 +187,7 @@ async fn run_search(repo_root: &Path, cfg: &AskConfig, query: &str, registry: &m
             n
         } else {
             let n = registry.len() + 1;
-            registry.push(Passage { n, source: h.chunk.source.clone(), title: h.chunk.title.clone(), text: h.chunk.text.clone(), score: h.score });
+            registry.push(Passage { n, kind: SourceKind::Corpus, source: h.chunk.source.clone(), title: h.chunk.title.clone(), text: h.chunk.text.clone(), score: h.score });
             seen.insert(key, n);
             n
         };
@@ -171,6 +195,47 @@ async fn run_search(repo_root: &Path, cfg: &AskConfig, query: &str, registry: &m
         block.push(format!("[{}] {} ({})\n{}", p.n, p.title, p.source, p.text));
     }
     Ok(if block.is_empty() { "(no relevant passages found)".to_string() } else { block.join("\n\n") })
+}
+
+/// web_search tool: register each result as a Web passage (deduped by url), return the block.
+async fn run_web_search(ctx: &WebCtx, query: &str, registry: &mut Vec<Passage>, seen: &mut HashMap<String, usize>) -> String {
+    let base = (!ctx.cfg.base_url.is_empty()).then_some(ctx.cfg.base_url.as_str());
+    let results = crate::websearch::web_search(&ctx.client, base, ctx.cfg.max_results, query).await;
+    if results.is_empty() {
+        return "(no web results)".to_string();
+    }
+    let mut block = Vec::new();
+    for r in results {
+        let n = if let Some(&n) = seen.get(&r.url) {
+            n
+        } else {
+            let n = registry.len() + 1;
+            registry.push(Passage { n, kind: SourceKind::Web, source: r.url.clone(), title: r.title.clone(), text: r.snippet.clone(), score: 0.0 });
+            seen.insert(r.url.clone(), n);
+            n
+        };
+        let p = &registry[n - 1];
+        block.push(format!("[{}] {} ({})\n{}", p.n, p.title, p.source, p.text));
+    }
+    block.join("\n\n")
+}
+
+/// fetch_page tool: fetch the page, register/upgrade a Web passage for the url, return the block.
+async fn run_fetch_page(ctx: &WebCtx, url: &str, registry: &mut Vec<Passage>, seen: &mut HashMap<String, usize>) -> String {
+    let text = crate::websearch::fetch_page(&ctx.client, url, &ctx.cfg.allow_hosts, ctx.cfg.fetch_bytes, ctx.cfg.fetch_chars).await;
+    let ok = !text.starts_with("Blocked:") && !text.starts_with("Fetch failed:");
+    if let Some(&n) = seen.get(url) {
+        if ok {
+            registry[n - 1].text = text.clone(); // upgrade snippet → full page text
+        }
+        let p = &registry[n - 1];
+        format!("[{}] {}\n{}", p.n, p.source, p.text)
+    } else {
+        let n = registry.len() + 1;
+        registry.push(Passage { n, kind: SourceKind::Web, source: url.to_string(), title: url.to_string(), text: text.clone(), score: 0.0 });
+        seen.insert(url.to_string(), n);
+        format!("[{n}] {url}\n{text}")
+    }
 }
 
 fn classify(content: Option<String>, registry: &[Passage], searches: usize) -> Outcome {
@@ -185,8 +250,17 @@ fn classify(content: Option<String>, registry: &[Passage], searches: usize) -> O
 
 /// Agentic grounded answer: seed a search, let the model search more (≤ max_rounds),
 /// then return a cited answer or NotFound.
-pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, question: &str) -> io::Result<Outcome> {
-    let tools = search_tool();
+pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, question: &str, web: Option<&WebCtx>) -> io::Result<Outcome> {
+    let tools = {
+        let mut t = search_tool();
+        if web.is_some() {
+            if let (Some(a), Some(b)) = (t.as_array_mut(), crate::websearch::web_tools().as_array()) {
+                a.extend(b.iter().cloned());
+            }
+        }
+        t
+    };
+    let system = if web.is_some() { format!("{SYSTEM_PROMPT}{WEB_ADDENDUM}") } else { SYSTEM_PROMPT.to_string() };
     let mut registry: Vec<Passage> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
 
@@ -194,7 +268,7 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
     let seed = run_search(repo_root, cfg, question, &mut registry, &mut seen).await?;
     let mut searches = 1usize;
     let mut messages = vec![
-        serde_json::json!({"role":"system","content":SYSTEM_PROMPT}),
+        serde_json::json!({"role":"system","content":system}),
         serde_json::json!({"role":"user","content":format!("Question: {question}\n\nRetrieved passages:\n{seed}")}),
     ];
 
@@ -211,14 +285,23 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
         messages.push(serde_json::json!({"role":"assistant","content":content,"tool_calls":
             calls.iter().map(|c| serde_json::json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>()}));
         for c in &calls {
-            let result = if c.name == "search_corpus" {
-                searches += 1;
-                match run_search(repo_root, cfg, &query_of(&c.arguments), &mut registry, &mut seen).await {
-                    Ok(s) => s,
-                    Err(e) => format!("search failed: {e}"),
+            let result = match c.name.as_str() {
+                "search_corpus" => {
+                    searches += 1;
+                    match run_search(repo_root, cfg, &query_of(&c.arguments), &mut registry, &mut seen).await {
+                        Ok(s) => s,
+                        Err(e) => format!("search failed: {e}"),
+                    }
                 }
-            } else {
-                format!("Unknown tool: {}", c.name)
+                "web_search" => match web {
+                    Some(ctx) => run_web_search(ctx, &query_of(&c.arguments), &mut registry, &mut seen).await,
+                    None => "web is disabled".to_string(),
+                },
+                "fetch_page" => match web {
+                    Some(ctx) => run_fetch_page(ctx, &url_of(&c.arguments), &mut registry, &mut seen).await,
+                    None => "web is disabled".to_string(),
+                },
+                other => format!("Unknown tool: {other}"),
             };
             messages.push(serde_json::json!({"role":"tool","tool_call_id":c.id,"content":result}));
         }
@@ -238,11 +321,18 @@ pub async fn answer_ungrounded<C: Chat>(chat: &C, question: &str) -> io::Result<
     Ok(content.unwrap_or_default())
 }
 
+fn kind_label(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Corpus => "local",
+        SourceKind::Web => "web",
+    }
+}
+
 fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize) {
     if let Outcome::Answered { answer, sources, retrieved, .. } = out {
         if json {
             let arr: Vec<serde_json::Value> = sources.iter().map(|s| serde_json::json!({
-                "n": s.n, "source": s.source, "title": s.title, "score": s.score
+                "n": s.n, "kind": kind_label(s.kind), "source": s.source, "title": s.title, "score": s.score
             })).collect();
             println!("{}", serde_json::to_string_pretty(&serde_json::json!({
                 "answer": answer, "grounded": grounded, "sources": arr, "searches": searches
@@ -253,14 +343,17 @@ fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, s
         if !sources.is_empty() {
             println!("Sources:");
             for s in sources {
-                println!("  [{}] {}  \"{}\"  ({:.3})", s.n, s.source, s.title, s.score);
+                match s.kind {
+                    SourceKind::Corpus => println!("  [{}] [local] {}  \"{}\"  ({:.3})", s.n, s.source, s.title, s.score),
+                    SourceKind::Web => println!("  [{}] [web] {}  \"{}\"", s.n, s.source, s.title),
+                }
             }
         }
         if show_context {
             println!("\nRetrieved:");
             for p in retrieved {
                 let snip: String = p.text.chars().take(100).collect();
-                println!("  [{}] {} — {}", p.n, p.source, snip.replace('\n', " "));
+                println!("  [{}] [{}] {} — {}", p.n, kind_label(p.kind), p.source, snip.replace('\n', " "));
             }
         }
         println!("\n({} source(s) · {searches} search(es))", sources.len());
@@ -301,7 +394,8 @@ fn print_not_found_options(json: bool, searches: usize) {
     }
 }
 
-pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool) -> io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool, web_flag: bool, no_web_flag: bool) -> io::Result<()> {
     let full = crate::config::load_config(&repo_root.join("kirby.toml"));
     let mut cfg = full.ask;
     if let Some(k) = k { cfg.k = k; }
@@ -311,9 +405,19 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
     let proxy = full.network.proxy;
     let chat = EndpointChat::new(&cfg, proxy.as_deref())?;
 
+    let web_on = if no_web_flag { false } else if web_flag { true } else { full.web.default };
+    let webctx = if web_on {
+        Some(WebCtx {
+            client: crate::net::build_client(proxy.as_deref()).map_err(|e| io::Error::other(e.to_string()))?,
+            cfg: full.web.clone(),
+        })
+    } else {
+        None
+    };
+
     let mut question = question.to_string();
     loop {
-        let out = answer(&chat, repo_root, &cfg, &question).await?;
+        let out = answer(&chat, repo_root, &cfg, &question, webctx.as_ref()).await?;
         match &out {
             Outcome::Answered { searches, .. } => {
                 print_answer(&out, true, json, show_context, *searches);
@@ -375,8 +479,8 @@ mod tests {
     #[test]
     fn cited_sources_maps_and_skips_unknown() {
         let reg = vec![
-            Passage { n: 1, source: "a.md".into(), title: "A".into(), text: "x".into(), score: 0.9 },
-            Passage { n: 2, source: "b.md".into(), title: "B".into(), text: "y".into(), score: 0.5 },
+            Passage { n: 1, kind: SourceKind::Corpus, source: "a.md".into(), title: "A".into(), text: "x".into(), score: 0.9 },
+            Passage { n: 2, kind: SourceKind::Corpus, source: "b.md".into(), title: "B".into(), text: "y".into(), score: 0.5 },
         ];
         let s = cited_sources(&[2, 9], &reg); // 9 doesn't exist → skipped
         assert_eq!(s.len(), 1);
@@ -432,7 +536,7 @@ mod tests {
         let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
         // seed search(question="fox") finds fox.md as [1]; model answers citing [1].
         let chat = ScriptedChat::new(vec![(Some("Foxes jump [1].".into()), vec![])]);
-        let out = answer(&chat, &dir, &cfg, "fox").await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "fox", None).await.unwrap();
         match out {
             Outcome::Answered { answer, sources, searches, .. } => {
                 assert_eq!(answer, "Foxes jump [1].");
@@ -454,7 +558,7 @@ mod tests {
             (None, vec![tc("fox")]),
             (Some("The fox jumps [1].".into()), vec![]),
         ]);
-        let out = answer(&chat, &dir, &cfg, "animal that jumps").await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "animal that jumps", None).await.unwrap();
         match out {
             Outcome::Answered { searches, sources, .. } => {
                 assert!(searches >= 2);
@@ -470,7 +574,7 @@ mod tests {
         let dir = temp_index("nf").await;
         let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
         let chat = ScriptedChat::new(vec![(Some("NOTFOUND".into()), vec![])]);
-        let out = answer(&chat, &dir, &cfg, "quantum chromodynamics").await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "quantum chromodynamics", None).await.unwrap();
         assert!(matches!(out, Outcome::NotFound { .. }));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -480,5 +584,93 @@ mod tests {
         let chat = ScriptedChat::new(vec![(Some("Ulaanbaatar.".into()), vec![])]);
         let a = answer_ungrounded(&chat, "capital of Mongolia?").await.unwrap();
         assert_eq!(a, "Ulaanbaatar.");
+    }
+
+    // Serve one canned HTTP body on a fresh loopback port; returns "http://127.0.0.1:PORT".
+    fn mock_http(body: String) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 4096];
+                let _ = s.read(&mut b);
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/html\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn web_search_registers_web_passages() {
+        let sx_json = r#"{"results":[{"title":"Rust Book","url":"https://doc.rust-lang.org/x","content":"ownership explained"}]}"#.to_string();
+        let sx = mock_http(sx_json); // acts as SearXNG base_url
+        let ctx = WebCtx { client: reqwest::Client::new(), cfg: crate::config::WebConfig { base_url: sx, ..Default::default() } };
+        let mut registry: Vec<Passage> = Vec::new();
+        let mut seen = std::collections::HashMap::new();
+        let block = run_web_search(&ctx, "rust ownership", &mut registry, &mut seen).await;
+        assert_eq!(registry.len(), 1);
+        assert_eq!(registry[0].kind, SourceKind::Web);
+        assert_eq!(registry[0].source, "https://doc.rust-lang.org/x");
+        assert!(block.contains("[1]") && block.contains("ownership explained"));
+    }
+
+    #[tokio::test]
+    async fn answer_web_cites_web_source() {
+        // Corpus index whose docs DON'T match the question, so the web result is [1].
+        let dir = temp_index("web").await;
+        let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
+        // A page the model will fetch; its URL is returned by the SearXNG mock.
+        let page = mock_http("<html><body><p>The answer is 42.</p></body></html>".to_string());
+        let sx_json = format!(r#"{{"results":[{{"title":"Answer","url":"{page}","content":"forty two"}}]}}"#);
+        let sx = mock_http(sx_json);
+        let ctx = WebCtx {
+            client: reqwest::Client::new(),
+            cfg: crate::config::WebConfig { base_url: sx, allow_hosts: vec!["127.0.0.1".into()], ..Default::default() },
+        };
+        // Model: turn0 → web_search("meaning"); turn1 → fetch_page(page); turn2 → answer "[1]".
+        let chat = ScriptedChat::new(vec![
+            (None, vec![crate::llm::ToolCall { id: "c1".into(), name: "web_search".into(), arguments: "{\"query\":\"meaning\"}".into() }]),
+            (None, vec![crate::llm::ToolCall { id: "c2".into(), name: "fetch_page".into(), arguments: format!("{{\"url\":\"{page}\"}}") }]),
+            (Some("It is 42 [1].".into()), vec![]),
+        ]);
+        let out = answer(&chat, &dir, &cfg, "meaning of life", Some(&ctx)).await.unwrap();
+        match out {
+            Outcome::Answered { sources, .. } => {
+                assert_eq!(sources.len(), 1);
+                assert_eq!(sources[0].kind, SourceKind::Web);
+                assert!(sources[0].source.contains("127.0.0.1"));
+            }
+            _ => panic!("expected Answered"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn answer_mixes_corpus_and_web_sources() {
+        // Question matches the corpus doc, so the seed search_corpus registers fox.md as [1].
+        let dir = temp_index("mixed").await;
+        let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
+        let sx_json = r#"{"results":[{"title":"Fox Facts","url":"https://example.com/fox","content":"foxes are canids"}]}"#.to_string();
+        let sx = mock_http(sx_json);
+        let ctx = WebCtx { client: reqwest::Client::new(), cfg: crate::config::WebConfig { base_url: sx, ..Default::default() } };
+        // turn0 → web_search("fox facts"); turn1 → answer citing both [1] (corpus) and [2] (web).
+        let chat = ScriptedChat::new(vec![
+            (None, vec![crate::llm::ToolCall { id: "c1".into(), name: "web_search".into(), arguments: "{\"query\":\"fox facts\"}".into() }]),
+            (Some("Foxes jump [1] and are canids [2].".into()), vec![]),
+        ]);
+        let out = answer(&chat, &dir, &cfg, "fox", Some(&ctx)).await.unwrap();
+        match out {
+            Outcome::Answered { sources, .. } => {
+                assert_eq!(sources.len(), 2);
+                assert_eq!(sources[0].kind, SourceKind::Corpus);
+                assert_eq!(sources[0].n, 1);
+                assert_eq!(sources[1].kind, SourceKind::Web);
+                assert_eq!(sources[1].n, 2);
+            }
+            _ => panic!("expected Answered"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
