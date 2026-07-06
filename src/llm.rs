@@ -76,7 +76,7 @@ pub async fn chat_turn_stream<F: FnMut(&str)>(
     // index -> (id, name, accumulated arguments)
     let mut tcs: std::collections::BTreeMap<usize, (String, String, String)> = std::collections::BTreeMap::new();
 
-    while let Some(chunk) = resp.chunk().await.map_err(|e| std::io::Error::other(format!("chat stream body: {e}")))? {
+    'outer: while let Some(chunk) = resp.chunk().await.map_err(|e| std::io::Error::other(format!("chat stream body: {e}")))? {
         buf.push_str(&String::from_utf8_lossy(&chunk));
         while let Some(nl) = buf.find('\n') {
             let line: String = buf[..nl].trim().to_string();
@@ -85,7 +85,7 @@ pub async fn chat_turn_stream<F: FnMut(&str)>(
             let data = data.trim();
             if data == "[DONE]" {
                 buf.clear();
-                break;
+                break 'outer;
             }
             if data.is_empty() {
                 continue;
