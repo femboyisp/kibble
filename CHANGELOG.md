@@ -5,6 +5,15 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Topic clustering — `kirby cluster`
+
+- **`kirby cluster [--k N] [--json]`** clusters the built dataset's rows on their answer embeddings
+  (deterministic spherical **k-means** + k-means++ seeding, no new dep), labels each topic by its
+  **distinctive terms**, prints a breakdown, and writes `data/clusters.json` (centroids + labels).
+  **Auto-runs during `kirby build`** (`[cluster]` config, `k=12` default; fail-soft — skipped without
+  an embed backend). Centroids are the seam for a future `eval` topic-balance gate (#25); LLM-named
+  labels are a follow-up (#26). Reuses the `data/embeddings` cache. `docs/CLUSTER.md`.
+
 ## `ask` token streaming — `kirby ask` streams live
 
 - `kirby ask` now **streams the answer token-by-token** to the terminal as the model generates it
