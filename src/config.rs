@@ -495,7 +495,6 @@ fn d_cluster_k() -> usize { 12 }
 fn d_cluster_out() -> String { "data/clusters.json".into() }
 
 #[derive(Debug, Deserialize, Clone)]
-#[allow(dead_code)]
 pub struct ClusterConfig {
     #[serde(default = "d_cluster_k")] pub k: usize,
     #[serde(default = "default_true")] pub enabled: bool,

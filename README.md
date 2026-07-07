@@ -47,7 +47,7 @@ kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leaka
 kirby index [path]          # build the retrieval index (chunks + embeddings + BM25)
 kirby search "<q>" [--k N]  # hybrid semantic + BM25 search over the index
 kirby ask "<q>" [--k N] [--web]  # grounded, cited RAG answer over the index (agentic search; --web adds live web search)
-kirby cluster [--k N]       # topic-cluster the dataset rows (embeddings) → data/clusters.json
+kirby cluster [--k N] [--json]  # topic-cluster the dataset rows (embeddings) → data/clusters.json
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
