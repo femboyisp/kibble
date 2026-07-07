@@ -17,6 +17,7 @@ mod net;
 mod build;
 mod catalog;
 mod clean;
+mod cluster;
 mod corpus;
 mod ingest;
 mod text;
