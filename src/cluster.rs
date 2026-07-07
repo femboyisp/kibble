@@ -1,5 +1,7 @@
 //! Deterministic spherical k-means topic clustering of dataset answers.
 
+use std::collections::{HashMap, HashSet};
+
 #[allow(dead_code)]
 const MAX_ITERS: usize = 50;
 
@@ -108,6 +110,36 @@ pub fn kmeans(vecs: &[Vec<f32>], k: usize) -> (Vec<usize>, Vec<Vec<f32>>) {
     (assign, centroids)
 }
 
+/// Label each cluster by its top distinctive terms (frequent in-cluster, rare
+/// across clusters). Deterministic. Empty cluster → `topic-<c>`.
+#[allow(dead_code)]
+pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<String> {
+    let mut cluster_tf: Vec<HashMap<String, usize>> = vec![HashMap::new(); k];
+    let mut term_clusters: HashMap<String, HashSet<usize>> = HashMap::new();
+    for (i, t) in texts.iter().enumerate() {
+        let c = assignment[i];
+        if c >= k {
+            continue;
+        }
+        for tok in crate::bm25::tokenize(t) {
+            *cluster_tf[c].entry(tok.clone()).or_insert(0) += 1;
+            term_clusters.entry(tok).or_default().insert(c);
+        }
+    }
+    (0..k).map(|c| {
+        let mut scored: Vec<(String, f64)> = cluster_tf[c].iter().map(|(term, &tf)| {
+            let cf = term_clusters.get(term).map(|s| s.len()).unwrap_or(1) as f64;
+            let idf = (k as f64 / cf).ln() + 1.0;
+            (term.clone(), tf as f64 * idf)
+        }).collect();
+        scored.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0))
+        });
+        let top: Vec<String> = scored.into_iter().take(3).map(|(t, _)| t).collect();
+        if top.is_empty() { format!("topic-{c}") } else { top.join("-") }
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +171,23 @@ mod tests {
         let (a, c) = kmeans(&one, 5); // k > n → clamp to 1
         assert_eq!(c.len(), 1);
         assert_eq!(a, vec![0]);
+    }
+
+    #[test]
+    fn labels_pick_distinctive_terms() {
+        // cluster 0 is about "zebra", cluster 1 about "quantum"; "the" is shared.
+        let texts = vec![
+            "the zebra zebra stripes".to_string(),
+            "the zebra savanna".to_string(),
+            "the quantum quantum physics".to_string(),
+            "the quantum entanglement".to_string(),
+        ];
+        let assignment = vec![0, 0, 1, 1];
+        let labels = label_clusters(&texts, &assignment, 2);
+        assert_eq!(labels.len(), 2);
+        assert!(labels[0].contains("zebra"), "got {:?}", labels[0]);
+        assert!(labels[1].contains("quantum"), "got {:?}", labels[1]);
+        // the shared word shouldn't dominate a label
+        assert!(!labels[0].starts_with("the"));
     }
 }
