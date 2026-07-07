@@ -47,6 +47,7 @@ kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leaka
 kirby index [path]          # build the retrieval index (chunks + embeddings + BM25)
 kirby search "<q>" [--k N]  # hybrid semantic + BM25 search over the index
 kirby ask "<q>" [--k N] [--web]  # grounded, cited RAG answer over the index (agentic search; --web adds live web search)
+kirby cluster [--k N] [--json]  # topic-cluster the dataset rows (embeddings) → data/clusters.json
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
 kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
@@ -209,6 +210,38 @@ model    = "nomic"
 Keys come from `EMBED_API_KEY` / `OPENAI_API_KEY` (env only, optional on a trusted LAN). See
 `docs/UNDERSTAND.md` for the full config, store format, and the recommended rollout (enable
 `[eval].semantic` first — read-only — then `[curate].semantic_dedup` once the numbers look right).
+
+## Cluster
+
+`kirby cluster` groups the built dataset's answers into topics using **deterministic spherical k-means**
+(k-means++ seeding, fixed PRNG seed, up to 50 iterations) on their embeddings. Each topic is labeled
+by its most **distinctive terms** (high TF-IDF in-cluster, rare across clusters; no LLM). Centroids
+are stored in `clusters.json` and feed a future dataset-balance evaluation gate (issue #25).
+
+```toml
+[cluster]
+k       = 12                  # default: target number of topics
+enabled = true               # default
+out     = "data/clusters.json" # default
+
+[understand.embed]
+base_url = "http://hack-mini.lan:8090/v1"  # reused from understand layer
+model    = "nomic"
+```
+
+Cluster is **opt-in and fail-soft**: if the embed backend is unconfigured or unreachable, clustering
+is skipped with a warning — `kirby build` completes unaffected and `kirby cluster` still succeeds.
+
+```bash
+kirby cluster           # cluster with [cluster].k (default 12)
+kirby cluster --k 8    # cluster into exactly 8 topics
+kirby cluster --json   # emit JSON (see docs/CLUSTER.md)
+```
+
+At the end of `kirby build`, if `[cluster].enabled = true` and the embed backend is configured,
+clustering runs automatically: topics are discovered, written to `clusters.json`, and the topic
+breakdown is printed. Future: use centroids to gate dataset-balance (issue #25) and LLM-named labels
+(issue #26). See `docs/CLUSTER.md` for full details.
 
 ## Retrieve / search
 
