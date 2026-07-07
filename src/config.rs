@@ -491,6 +491,22 @@ impl Default for WebConfig {
     }
 }
 
+fn d_cluster_k() -> usize { 12 }
+fn d_cluster_out() -> String { "data/clusters.json".into() }
+
+#[derive(Debug, Deserialize, Clone)]
+#[allow(dead_code)]
+pub struct ClusterConfig {
+    #[serde(default = "d_cluster_k")] pub k: usize,
+    #[serde(default = "default_true")] pub enabled: bool,
+    #[serde(default = "d_cluster_out")] pub out: String,
+}
+impl Default for ClusterConfig {
+    fn default() -> Self {
+        ClusterConfig { k: d_cluster_k(), enabled: true, out: d_cluster_out() }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct KirbyConfig {
     #[serde(default)]
@@ -525,6 +541,9 @@ pub struct KirbyConfig {
     pub ask: AskConfig,
     #[serde(default)]
     pub web: WebConfig,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub cluster: ClusterConfig,
 }
 
 #[derive(Debug, PartialEq)]

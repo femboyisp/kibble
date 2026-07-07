@@ -1,5 +1,6 @@
 //! Deterministic spherical k-means topic clustering of dataset answers.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 #[allow(dead_code)]
@@ -140,9 +141,61 @@ pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<S
     }).collect()
 }
 
+/// The clustering artifact written to `clusters.json`.
+#[derive(Serialize, Deserialize)]
+#[allow(dead_code)]
+pub struct ClusterResult {
+    pub k: usize,
+    pub model: String,
+    pub centroids: Vec<Vec<f32>>,
+    pub labels: Vec<String>,
+    pub sizes: Vec<usize>,
+    pub samples: Vec<String>,
+}
+
+/// Pure clustering core: k-means + labels + sizes/samples. `k` is the requested
+/// count; the result's `k` is the actual cluster count (clamped by `kmeans`).
+#[allow(dead_code)]
+pub fn cluster_from(texts: &[String], vecs: &[Vec<f32>], k: usize, model: &str) -> ClusterResult {
+    let (assign, centroids) = kmeans(vecs, k);
+    let kk = centroids.len();
+    let labels = label_clusters(texts, &assign, kk);
+    let mut sizes = vec![0usize; kk];
+    let mut first: Vec<Option<usize>> = vec![None; kk];
+    for (i, &c) in assign.iter().enumerate() {
+        sizes[c] += 1;
+        if first[c].is_none() {
+            first[c] = Some(i);
+        }
+    }
+    let samples: Vec<String> = (0..kk).map(|c| {
+        first[c].map(|i| texts[i].chars().take(80).collect::<String>()).unwrap_or_default()
+    }).collect();
+    ClusterResult { k: kk, model: model.to_string(), centroids, labels, sizes, samples }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cluster_from_builds_result() {
+        let texts = vec![
+            "alpha alpha one".to_string(), "alpha two".to_string(),
+            "beta beta three".to_string(), "beta four".to_string(),
+        ];
+        let vecs = vec![
+            vec![1.0, 0.0], vec![0.95, 0.05],
+            vec![0.0, 1.0], vec![0.05, 0.95],
+        ];
+        let r = cluster_from(&texts, &vecs, 2, "m");
+        assert_eq!(r.k, 2);
+        assert_eq!(r.model, "m");
+        assert_eq!(r.centroids.len(), 2);
+        assert_eq!(r.labels.len(), 2);
+        assert_eq!(r.sizes.iter().sum::<usize>(), 4);
+        assert_eq!(r.samples.len(), 2);
+    }
 
     #[test]
     fn kmeans_separates_groups_deterministically() {
