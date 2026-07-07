@@ -31,7 +31,7 @@ kirby cluster --json   # emit JSON instead of a formatted table
 #### Table (default)
 
 ```
-  [label-1]  1240 rows · first answer snippet (80 chars max)...
+  [label-1]  1240 rows · first answer snippet (60 chars max)...
   [label-2]   892 rows · another sample text...
   ...
 
@@ -70,7 +70,7 @@ Cluster writes `data/clusters.json` (configurable via `[cluster].out`) with full
 - `centroids` — unit-normalized cluster means (the seam for the future balance gate)
 - `labels` — distinctive-term labels, one per cluster
 - `sizes` — cluster sizes (sum to total answer count)
-- `samples` — one sample answer text per cluster (first 80 chars; used for the command output)
+- `samples` — one sample answer text per cluster (up to 80 chars; the terminal table further truncates to 60 chars for display)
 
 ## Configuration
 
@@ -88,7 +88,7 @@ store      = "data/embeddings"
 ```
 
 - `[cluster].k` — target number of topics (clamped internally to 1 ≤ k ≤ # rows)
-- `[cluster].enabled` — when false, both the command and auto-run are no-ops
+- `[cluster].enabled` — gates the automatic run during `kirby build`; the standalone `kirby cluster` command always runs (subject to dataset and embed-backend checks)
 - `[cluster].out` — where `clusters.json` is written
 - The embedder config (`[understand.embed]`) is **reused**: if the backend is not configured, clustering is skipped with a warning and the build unaffected
 
