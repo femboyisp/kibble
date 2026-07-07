@@ -169,7 +169,6 @@ pub fn cluster_from(texts: &[String], vecs: &[Vec<f32>], k: usize, model: &str) 
 
 /// Cluster the built dataset's answers and write `[cluster].out`. Fail-soft:
 /// no dataset / no embed backend / embed error → `Ok(None)` with a warning.
-#[allow(dead_code)]
 pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io::Result<Option<ClusterResult>> {
     let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
     let k = k_override.unwrap_or(cfg.cluster.k);

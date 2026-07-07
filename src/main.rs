@@ -166,6 +166,15 @@ enum Command {
         #[arg(long = "no-stream")]
         no_stream: bool,
     },
+    /// Cluster the built dataset's rows into topics (embeddings; writes data/clusters.json).
+    Cluster {
+        /// Number of topics (default [cluster].k).
+        #[arg(long)]
+        k: Option<usize>,
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -365,6 +374,26 @@ async fn main() {
         }
         Command::Ask { query, k, json, chance, show_context, web, no_web, stream, no_stream } => {
             ask::run(std::path::Path::new("."), &query, k, json, chance, show_context, web, no_web, stream, no_stream).await.expect("ask");
+        }
+        Command::Cluster { k, json } => {
+            if let Some(r) = cluster::run_cluster(std::path::Path::new("."), k).await.expect("cluster") {
+                let mut topics: Vec<(usize, &String, &String)> = (0..r.k)
+                    .map(|i| (r.sizes[i], &r.labels[i], &r.samples[i]))
+                    .collect();
+                topics.sort_by_key(|b| std::cmp::Reverse(b.0));
+                if json {
+                    let arr: Vec<serde_json::Value> = topics.iter().map(|(size, label, sample)| serde_json::json!({
+                        "label": label, "size": size, "sample": sample
+                    })).collect();
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "k": r.k, "topics": arr })).unwrap());
+                } else {
+                    for (size, label, sample) in &topics {
+                        let snip: String = sample.chars().take(60).collect();
+                        println!("  [{label}]  {size} rows · {}", snip.replace('\n', " "));
+                    }
+                    println!("\n{} topics over {} rows -> clusters.json", r.k, r.sizes.iter().sum::<usize>());
+                }
+            }
         }
     }
 }

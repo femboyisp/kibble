@@ -495,6 +495,14 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     });
     std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
 
+    if cfg.cluster.enabled && !cfg.understand.embed.base_url.is_empty() {
+        match crate::cluster::run_cluster(repo_root, None).await {
+            Ok(Some(r)) => println!("Clustered {} rows into {} topics -> {}", r.sizes.iter().sum::<usize>(), r.k, cfg.cluster.out),
+            Ok(None) => {}
+            Err(e) => eprintln!("kirby: clustering skipped: {e}"),
+        }
+    }
+
     Ok(BuildStats { train: n_train, valid: n_valid, test: n_test, total_documents,
                     sources: curated.sources, dropped_duplicates: curated.dropped_duplicates,
                     dropped_filtered: curated.dropped_filtered,
