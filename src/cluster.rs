@@ -2,11 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
-#[allow(dead_code)]
 const MAX_ITERS: usize = 50;
 
-#[allow(dead_code)]
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E3779B97F4A7C15);
     let mut z = *state;
@@ -15,7 +14,6 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-#[allow(dead_code)]
 fn normalize(v: &mut [f32]) {
     let n: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     if n > 0.0 {
@@ -25,14 +23,12 @@ fn normalize(v: &mut [f32]) {
     }
 }
 
-#[allow(dead_code)]
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 /// Spherical k-means over unit-normalized vectors. Deterministic (fixed seed,
 /// `pts[0]` as the first centroid). Returns (assignment per input, centroids).
-#[allow(dead_code)]
 pub fn kmeans(vecs: &[Vec<f32>], k: usize) -> (Vec<usize>, Vec<Vec<f32>>) {
     let n = vecs.len();
     if n == 0 {
@@ -113,7 +109,6 @@ pub fn kmeans(vecs: &[Vec<f32>], k: usize) -> (Vec<usize>, Vec<Vec<f32>>) {
 
 /// Label each cluster by its top distinctive terms (frequent in-cluster, rare
 /// across clusters). Deterministic. Empty cluster → `topic-<c>`.
-#[allow(dead_code)]
 pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<String> {
     let mut cluster_tf: Vec<HashMap<String, usize>> = vec![HashMap::new(); k];
     let mut term_clusters: HashMap<String, HashSet<usize>> = HashMap::new();
@@ -143,7 +138,6 @@ pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<S
 
 /// The clustering artifact written to `clusters.json`.
 #[derive(Serialize, Deserialize)]
-#[allow(dead_code)]
 pub struct ClusterResult {
     pub k: usize,
     pub model: String,
@@ -155,7 +149,6 @@ pub struct ClusterResult {
 
 /// Pure clustering core: k-means + labels + sizes/samples. `k` is the requested
 /// count; the result's `k` is the actual cluster count (clamped by `kmeans`).
-#[allow(dead_code)]
 pub fn cluster_from(texts: &[String], vecs: &[Vec<f32>], k: usize, model: &str) -> ClusterResult {
     let (assign, centroids) = kmeans(vecs, k);
     let kk = centroids.len();
@@ -174,9 +167,79 @@ pub fn cluster_from(texts: &[String], vecs: &[Vec<f32>], k: usize, model: &str) 
     ClusterResult { k: kk, model: model.to_string(), centroids, labels, sizes, samples }
 }
 
+/// Cluster the built dataset's answers and write `[cluster].out`. Fail-soft:
+/// no dataset / no embed backend / embed error → `Ok(None)` with a warning.
+#[allow(dead_code)]
+pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io::Result<Option<ClusterResult>> {
+    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let k = k_override.unwrap_or(cfg.cluster.k);
+
+    let ds = repo_root.join(&cfg.paths.dataset_dir);
+    let mut answers: Vec<String> = Vec::new();
+    for split in ["train.jsonl", "valid.jsonl", "test.jsonl"] {
+        let p = ds.join(split);
+        if p.is_file() {
+            for r in crate::eval::parse_split(&p).rows {
+                answers.push(r.assistant);
+            }
+        }
+    }
+    if answers.is_empty() {
+        eprintln!("kirby: nothing to cluster — run `kirby build` first");
+        return Ok(None);
+    }
+
+    let embed = &cfg.understand.embed;
+    if embed.base_url.is_empty() {
+        eprintln!("kirby: no embed backend — set [understand.embed].base_url to cluster");
+        return Ok(None);
+    }
+    let store = repo_root.join(&embed.store);
+    let vecs = match crate::embed::EndpointEmbedder::new(embed, cfg.network.proxy.as_deref()) {
+        Ok(e) => match crate::vectors::get_or_embed(&e, &store, &embed.model, &answers, embed.batch_size).await {
+            Ok(v) => v,
+            Err(err) => {
+                eprintln!("kirby: clustering skipped (embed failed): {err}");
+                return Ok(None);
+            }
+        },
+        Err(err) => {
+            eprintln!("kirby: clustering skipped (embed init failed): {err}");
+            return Ok(None);
+        }
+    };
+
+    let result = cluster_from(&answers, &vecs, k, &embed.model);
+    let out = repo_root.join(&cfg.cluster.out);
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&out, serde_json::to_string(&result)?)?;
+    Ok(Some(result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn run_cluster_none_paths() {
+        // (a) no dataset at all → Ok(None)
+        let dir = std::env::temp_dir().join(format!("kirby_clus_none_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kirby.toml"),
+            "[paths]\ndataset_dir=\"data/ds\"\n[understand.embed]\nbase_url=\"\"\n").unwrap();
+        assert!(run_cluster(&dir, None).await.unwrap().is_none());
+
+        // (b) dataset present but no embed backend → Ok(None)
+        std::fs::create_dir_all(dir.join("data/ds")).unwrap();
+        std::fs::write(dir.join("data/ds/train.jsonl"),
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":\"an answer\"}]}\n").unwrap();
+        assert!(run_cluster(&dir, None).await.unwrap().is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn cluster_from_builds_result() {
