@@ -107,8 +107,21 @@ pub fn kmeans(vecs: &[Vec<f32>], k: usize) -> (Vec<usize>, Vec<Vec<f32>>) {
     (assign, centroids)
 }
 
+/// Common English stopwords filtered out of cluster labels so distinctive terms
+/// win instead of grammar particles (e.g. `zebra-savanna`, not `the-zebra-to`).
+const STOPWORDS: &[&str] = &[
+    "the", "a", "an", "and", "or", "but", "to", "of", "in", "on", "at", "by",
+    "for", "with", "as", "is", "are", "was", "were", "be", "been", "it", "its",
+    "this", "that", "these", "those", "from", "into", "if", "then", "than", "so",
+];
+
+fn is_stopword(term: &str) -> bool {
+    STOPWORDS.contains(&term)
+}
+
 /// Label each cluster by its top distinctive terms (frequent in-cluster, rare
-/// across clusters). Deterministic. Empty cluster → `topic-<c>`.
+/// across clusters). Stopwords are filtered so grammar particles never dominate.
+/// Deterministic. Empty cluster → `topic-<c>`.
 pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<String> {
     let mut cluster_tf: Vec<HashMap<String, usize>> = vec![HashMap::new(); k];
     let mut term_clusters: HashMap<String, HashSet<usize>> = HashMap::new();
@@ -118,6 +131,9 @@ pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<S
             continue;
         }
         for tok in crate::bm25::tokenize(t) {
+            if is_stopword(&tok) {
+                continue;
+            }
             *cluster_tf[c].entry(tok.clone()).or_insert(0) += 1;
             term_clusters.entry(tok).or_default().insert(c);
         }
@@ -302,7 +318,11 @@ mod tests {
         assert_eq!(labels.len(), 2);
         assert!(labels[0].contains("zebra"), "got {:?}", labels[0]);
         assert!(labels[1].contains("quantum"), "got {:?}", labels[1]);
-        // the shared word shouldn't dominate a label
-        assert!(!labels[0].starts_with("the"));
+        // stopwords must never appear as a label term (each label is `-`-joined terms)
+        for label in &labels {
+            for term in label.split('-') {
+                assert!(!is_stopword(term), "stopword {term:?} in label {label:?}");
+            }
+        }
     }
 }

@@ -15,7 +15,7 @@ Without either, `kirby cluster` and the auto-run during `kirby build` complete g
 ## Algorithm & determinism
 
 - **Spherical k-means:** k-means variant for cosine distance over unit-normalized vectors (the natural metric for embeddings). Deterministic: uses **k-means++ seeding** with a fixed PRNG seed (`0x00C0_FFEE`) so results are identical across runs, and uses `pts[0]` (the first point) as the initial centroid before random seeding, then runs up to 50 iterations until convergence.
-- **Distinctive-term labels:** each cluster's label is formed from its top 3 **distinctive terms** — computed by term-frequency × inverse-cluster-frequency (TF-IDF) using the cluster's tokenized answer texts. This is deterministic, requires no LLM, and picks terms that are frequent within the cluster but rare across others. If a cluster is empty, it falls back to `topic-<c>`.
+- **Distinctive-term labels:** each cluster's label is formed from its top 3 **distinctive terms** — computed by term-frequency × inverse-cluster-frequency (TF-IDF) using the cluster's tokenized answer texts. A small static **stopword list** (`the`, `and`, `to`, `of`, …) is filtered out first so common grammar particles never dominate a label. This is deterministic, requires no LLM, and picks terms that are frequent within the cluster but rare across others. If a cluster is empty, it falls back to `topic-<c>`.
 - **No new dependencies:** all clustering math is hand-rolled using `f32` dot products and normalization.
 
 ## Command
