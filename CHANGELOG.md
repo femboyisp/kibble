@@ -5,6 +5,17 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Topic-balance gate — `eval` reads `clusters.json`
+
+- **`kirby eval` adds a `max_topic_share` metric** (stage C of clustering, #25): it assigns each
+  **train** answer to its nearest topic centroid from `data/clusters.json` and gates on the largest
+  topic's share of the training set. Auto-runs when `clusters.json` + an embed backend are present;
+  **fail-soft** otherwise (missing file, **model mismatch**, dimension mismatch, or embed error → the
+  metric is skipped and `eval` still completes). Counts toward the quality score / `overall` and is
+  gated by `--strict` with no extra flag. Reuses the `data/embeddings` cache (embeds raw train
+  answers). Config: `[eval.thresholds].max_topic_share` (default `0.60`). No new dependency.
+  Build-side topic-aware rebalancing remains a follow-up.
+
 ## Topic clustering — `kirby cluster`
 
 - **`kirby cluster [--k N] [--json]`** clusters the built dataset's rows on their answer embeddings

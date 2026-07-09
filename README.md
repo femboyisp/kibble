@@ -176,7 +176,8 @@ distribution, source **balance** (from `stats.json`), **degenerate** rows, and a
 (distinct-2). It writes `report.{json,md}` with a 0–100 score and per-metric thresholds; **overall
 PASS iff every gated metric passes**. An **opt-in** near-dup pass (`[eval].near_dup`) adds
 `near_duplicate_rate` + `near_leakage_rate` (MinHash) so the gate also certifies fuzzy/paraphrase
-duplication and leakage.
+duplication and leakage. When `clusters.json` is present, the `max_topic_share` metric gates on
+topic balance (default threshold `0.60`), with fail-soft skipping if the embed backend is unavailable.
 
 ```bash
 kirby eval            # report only

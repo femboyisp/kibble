@@ -105,5 +105,6 @@ This is **fail-soft:** if embedding or clustering fails, a warning is printed an
 
 ## Follow-ups
 
-- **Issue #25:** Use centroids to compute topic balance metrics in `eval` — e.g., detect if one topic dominates and gate the dataset until it's rebalanced.
+- **Issue #25 (stage C – shipped):** `eval` now gates on topic balance via the `max_topic_share` metric — reads centroids from `clusters.json` and assigns each train answer to its nearest topic, then checks if the largest topic exceeds the threshold. See `docs/EVAL.md` for full details, config, and behavior.
 - **Issue #26:** Add LLM-named labels (currently using distinctive terms) — e.g., ask a model to summarize each topic's centroid and top terms into a human-friendly name.
+- **Build-side topic-aware rebalancing** — future work, not yet shipped. The `eval` gate can detect imbalance; curation in `build` to fix it (over/under-sample, drop, merge topics) is a follow-up.

@@ -125,6 +125,7 @@ fn d_max_leak() -> f64 { 0.0 }
 fn d_max_short() -> f64 { 0.10 }
 fn d_max_degen() -> f64 { 0.01 }
 fn d_max_source_share() -> f64 { 0.60 }
+fn d_max_topic_share() -> f64 { 0.60 }
 fn d_min_distinct2() -> f64 { 0.30 }
 fn d_short_char_min() -> usize { 20 }
 fn d_max_near_dup() -> f64 { 0.02 }
@@ -144,6 +145,7 @@ pub struct EvalThresholds {
     #[serde(default = "d_max_short")] pub max_short_rate: f64,
     #[serde(default = "d_max_degen")] pub max_degenerate_rate: f64,
     #[serde(default = "d_max_source_share")] pub max_source_share: f64,
+    #[serde(default = "d_max_topic_share")] pub max_topic_share: f64,
     #[serde(default = "d_min_distinct2")] pub min_distinct2: f64,
     #[serde(default = "d_short_char_min")] pub short_char_min: usize,
     #[serde(default = "d_max_near_dup")] pub max_near_duplicate_rate: f64,
@@ -159,7 +161,8 @@ impl Default for EvalThresholds {
         EvalThresholds {
             min_rows: d_min_rows(), max_malformed_rate: d_max_malformed(), max_duplicate_rate: d_max_dup(),
             max_leakage_rate: d_max_leak(), max_short_rate: d_max_short(), max_degenerate_rate: d_max_degen(),
-            max_source_share: d_max_source_share(), min_distinct2: d_min_distinct2(), short_char_min: d_short_char_min(),
+            max_source_share: d_max_source_share(), max_topic_share: d_max_topic_share(),
+            min_distinct2: d_min_distinct2(), short_char_min: d_short_char_min(),
             max_near_duplicate_rate: d_max_near_dup(), max_near_leakage_rate: d_max_near_leak(),
             near_dup_threshold: d_near_threshold(), near_shingle_size: d_near_shingle(),
             max_semantic_leakage_rate: d_max_sem_leak(),
@@ -739,6 +742,13 @@ mod tests {
         assert_eq!(e.dataset_dir.as_deref(), Some("d"));
         assert_eq!(e.thresholds.max_duplicate_rate, 0.05);
         assert_eq!(e.thresholds.min_rows, 50);
+    }
+
+    #[test]
+    fn eval_max_topic_share_default_and_override() {
+        assert!((EvalThresholds::default().max_topic_share - 0.60).abs() < 1e-9);
+        let cfg: KirbyConfig = toml::from_str("[eval.thresholds]\nmax_topic_share = 0.4\n").unwrap();
+        assert!((cfg.eval.unwrap().thresholds.max_topic_share - 0.4).abs() < 1e-9);
     }
 
     #[test]
