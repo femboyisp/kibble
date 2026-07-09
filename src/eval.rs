@@ -153,7 +153,6 @@ pub struct TopicShare {
 /// Assign each vector to the centroid with the highest cosine similarity.
 /// Ties break to the lowest centroid index (deterministic). One index per vector.
 /// Precondition: `centroids` is non-empty (callers guard this before calling).
-#[allow(dead_code)]
 pub fn assign_topics(centroids: &[Vec<f32>], vecs: &[Vec<f32>]) -> Vec<usize> {
     vecs.iter().map(|v| {
         let mut best = 0usize;
@@ -173,7 +172,6 @@ pub fn assign_topics(centroids: &[Vec<f32>], vecs: &[Vec<f32>]) -> Vec<usize> {
 /// model matches the configured one (centroids are only comparable in the same
 /// space). Returns `None` on missing/unparseable file, model mismatch, or empty
 /// centroids — the metric is then skipped, fail-soft.
-#[allow(dead_code)]
 pub fn load_clusters(path: &Path, want_model: &str) -> Option<crate::cluster::ClusterResult> {
     let text = std::fs::read_to_string(path).ok()?;
     let cr: crate::cluster::ClusterResult = serde_json::from_str(&text).ok()?;
@@ -346,6 +344,56 @@ pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<Qualit
     } else {
         (None, None)
     };
+    let (max_topic_share, topic_distribution): (Option<f64>, Option<Vec<TopicShare>>) = {
+        let clusters_path = repo_root.join("data/clusters.json");
+        if clusters_path.is_file()
+            && !cfg.understand.embed.base_url.is_empty()
+            && !train.rows.is_empty()
+        {
+            match load_clusters(&clusters_path, &cfg.understand.embed.model) {
+                Some(cr) => {
+                    let store_dir = repo_root.join(&cfg.understand.embed.store);
+                    let raw_answers: Vec<String> = train.rows.iter().map(|r| r.assistant.clone()).collect();
+                    match crate::embed::EndpointEmbedder::new(&cfg.understand.embed, cfg.network.proxy.as_deref()) {
+                        Ok(embedder) => match crate::vectors::get_or_embed(
+                            &embedder, &store_dir, &cfg.understand.embed.model, &raw_answers, cfg.understand.embed.batch_size,
+                        ).await {
+                            Ok(vecs) => {
+                                if vecs.is_empty() || cr.centroids[0].len() != vecs[0].len() {
+                                    if !vecs.is_empty() {
+                                        eprintln!("kirby: topic-balance skipped — centroid dim {} != embedding dim {}", cr.centroids[0].len(), vecs[0].len());
+                                    }
+                                    (None, None)
+                                } else {
+                                    let assign = assign_topics(&cr.centroids, &vecs);
+                                    let mut counts = vec![0usize; cr.centroids.len()];
+                                    for &tpc in &assign { counts[tpc] += 1; }
+                                    let n = assign.len() as f64;
+                                    let mut dist: Vec<TopicShare> = counts.iter().enumerate().map(|(i, &ct)| TopicShare {
+                                        label: cr.labels.get(i).cloned().unwrap_or_else(|| format!("topic-{i}")),
+                                        count: ct,
+                                        share: ct as f64 / n,
+                                    }).collect();
+                                    dist.sort_by(|a, b| b.count.cmp(&a.count).then(a.label.cmp(&b.label)));
+                                    let mts = dist.first().map(|d| d.share).unwrap_or(0.0);
+                                    metrics.push(MetricStatus {
+                                        name: "max_topic_share".into(), value: mts,
+                                        threshold: t.max_topic_share, ok: mts <= t.max_topic_share,
+                                    });
+                                    (Some(mts), Some(dist))
+                                }
+                            }
+                            Err(e) => { eprintln!("kirby: topic-balance skipped (embed failed): {e}"); (None, None) }
+                        },
+                        Err(e) => { eprintln!("kirby: topic-balance skipped (embed init failed): {e}"); (None, None) }
+                    }
+                }
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        }
+    };
     let ok_count = metrics.iter().filter(|m| m.ok).count();
     let overall = ok_count == metrics.len();
     let quality_score = (100.0 * ok_count as f64 / metrics.len() as f64).round() as u32;
@@ -358,8 +406,8 @@ pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<Qualit
         length_max: ls.max, long_count: ls.long_count, metrics, quality_score, overall,
         near_duplicate_rate, near_leakage_rate,
         semantic_near_duplicate_rate, semantic_leakage_rate,
-        max_topic_share: None,
-        topic_distribution: None,
+        max_topic_share,
+        topic_distribution,
     };
 
     let out_dir = repo_root.join(&eval.out);
@@ -391,6 +439,15 @@ fn render_md(r: &QualityReport) -> String {
     }
     if let (Some(nd), Some(nl)) = (r.semantic_near_duplicate_rate, r.semantic_leakage_rate) {
         s.push_str(&format!("\nsemantic: duplicate {nd:.4} · leakage {nl:.4}\n"));
+    }
+    if let Some(dist) = &r.topic_distribution {
+        s.push_str("\n## Topics\n");
+        for d in dist {
+            s.push_str(&format!("- {} — {:.1}% ({} rows)\n", d.label, d.share * 100.0, d.count));
+        }
+    }
+    if let Some(mts) = r.max_topic_share {
+        s.push_str(&format!("\nmax topic share: {mts:.4}\n"));
     }
     s
 }
@@ -633,5 +690,30 @@ mod tests {
         assert!(load_clusters(&p, "nomic").is_none(), "empty centroids must skip");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn run_eval_topic_balance_absent_without_clusters_json() {
+        let base = std::env::temp_dir().join(format!("kirby_tbfs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ds = base.join("data/datasets/unsloth");
+        std::fs::create_dir_all(&ds).unwrap();
+        write_split(&ds, "train.jsonl", &[("q0", "a small distinct training answer"), ("q1", "another distinct training answer")]);
+        write_split(&ds, "valid.jsonl", &[("q2", "a fresh held-out answer")]);
+        write_split(&ds, "test.jsonl", &[]);
+        // base_url is set (non-empty) but there is NO data/clusters.json → the
+        // clusters-file guard short-circuits before any network call.
+        std::fs::write(
+            base.join("kirby.toml"),
+            "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n",
+        ).unwrap();
+
+        let rep = run_eval(&base, false).await.unwrap();
+        assert!(rep.max_topic_share.is_none(), "no clusters.json → metric absent");
+        assert!(rep.topic_distribution.is_none());
+        assert!(!rep.metrics.iter().any(|m| m.name == "max_topic_share"), "metric must not be pushed");
+        assert!(rep.total_rows > 0, "eval still completes");
+
+        std::fs::remove_dir_all(&base).ok();
     }
 }
