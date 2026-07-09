@@ -144,7 +144,6 @@ pub fn max_source_share(stats_path: &Path) -> Option<f64> {
 
 /// One topic's share of the assigned rows, for the report's diagnostic breakdown.
 #[derive(Serialize)]
-#[allow(dead_code)]
 pub struct TopicShare {
     pub label: String,
     pub count: usize,
@@ -168,6 +167,27 @@ pub fn assign_topics(centroids: &[Vec<f32>], vecs: &[Vec<f32>]) -> Vec<usize> {
         }
         best
     }).collect()
+}
+
+/// Load `clusters.json` for the topic-balance metric, guarding that its embedding
+/// model matches the configured one (centroids are only comparable in the same
+/// space). Returns `None` on missing/unparseable file, model mismatch, or empty
+/// centroids — the metric is then skipped, fail-soft.
+#[allow(dead_code)]
+pub fn load_clusters(path: &Path, want_model: &str) -> Option<crate::cluster::ClusterResult> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let cr: crate::cluster::ClusterResult = serde_json::from_str(&text).ok()?;
+    if cr.model != want_model {
+        eprintln!(
+            "kirby: topic-balance skipped — clusters.json model '{}' != embed model '{}' (rebuild/re-cluster)",
+            cr.model, want_model
+        );
+        return None;
+    }
+    if cr.centroids.is_empty() {
+        return None;
+    }
+    Some(cr)
 }
 
 const MAX_CHUNK_CHARS: usize = 3500;
@@ -201,6 +221,8 @@ pub struct QualityReport {
     pub near_leakage_rate: Option<f64>,
     pub semantic_near_duplicate_rate: Option<f64>,
     pub semantic_leakage_rate: Option<f64>,
+    pub max_topic_share: Option<f64>,
+    pub topic_distribution: Option<Vec<TopicShare>>,
 }
 
 fn clone_rows(rows: &[Row]) -> Vec<Row> {
@@ -336,6 +358,8 @@ pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<Qualit
         length_max: ls.max, long_count: ls.long_count, metrics, quality_score, overall,
         near_duplicate_rate, near_leakage_rate,
         semantic_near_duplicate_rate, semantic_leakage_rate,
+        max_topic_share: None,
+        topic_distribution: None,
     };
 
     let out_dir = repo_root.join(&eval.out);
@@ -589,5 +613,25 @@ mod tests {
         // a vector equidistant from both centroids ties to the lower index
         let tie = assign_topics(&centroids, &[vec![1.0, 1.0]]);
         assert_eq!(tie, vec![0]);
+    }
+
+    #[test]
+    fn load_clusters_guards_model_and_emptiness() {
+        let dir = std::env::temp_dir().join(format!("kirby_lc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("clusters.json");
+
+        let good = r#"{"k":2,"model":"nomic","centroids":[[1.0,0.0],[0.0,1.0]],"labels":["a","b"],"sizes":[1,1],"samples":["x","y"]}"#;
+        std::fs::write(&p, good).unwrap();
+        assert!(load_clusters(&p, "nomic").is_some());
+        assert!(load_clusters(&p, "other").is_none(), "model mismatch must skip");
+        assert!(load_clusters(&dir.join("missing.json"), "nomic").is_none(), "missing file must skip");
+
+        let empty = r#"{"k":0,"model":"nomic","centroids":[],"labels":[],"sizes":[],"samples":[]}"#;
+        std::fs::write(&p, empty).unwrap();
+        assert!(load_clusters(&p, "nomic").is_none(), "empty centroids must skip");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
