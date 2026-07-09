@@ -17,12 +17,12 @@
 
 ## Topic balance (`max_topic_share`)
 
-When `data/clusters.json` exists (from `kirby cluster`) and an embed backend is configured via `[understand.embed].base_url`, `eval` measures dataset **topic balance**: it embeds each **raw train answer**, assigns it to its nearest cluster centroid, and gates on the largest topic's share of the training set.
+When `data/clusters.json` exists (from `kirby cluster`) and an embed backend is configured via `[understand.embed].base_url`, `eval` measures dataset **topic balance**: it embeds each **raw train answer**, assigns it to its nearest cluster centroid, and gates on the largest topic's share of the training set. The `max_topic_share` metric counts toward the quality score / overall PASS and is enforced by `--strict` exactly like every other metric — no separate flag.
 
 **Auto-when-available & fail-soft:**
 Computed only when all of the following hold:
 - `data/clusters.json` is present (written by `kirby cluster` or a previous `kirby build` with `[cluster].enabled`)
-- `[understand.embed].base_url` is set (embed backend configured and reachable)
+- `[understand.embed].base_url` is set (embed backend configured; an unreachable backend is handled by the embed-error fail-soft path below, not this guard)
 - Train split is non-empty
 - The cluster model matches `[understand.embed].model` (**model-match guard**: computed embeddings must be comparable to stored centroids)
 - Centroid and embedding dimensions match (**dimension guard**: no mismatch from model changes)
@@ -57,6 +57,7 @@ max_duplicate_rate = 0.02
 max_leakage_rate   = 0.0
 max_short_rate     = 0.10
 max_source_share   = 0.60
+max_topic_share    = 0.60   # gated only when data/clusters.json + an embed backend are present
 min_distinct2      = 0.30
 ```
 
