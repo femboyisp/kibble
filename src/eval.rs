@@ -142,6 +142,34 @@ pub fn max_source_share(stats_path: &Path) -> Option<f64> {
     Some(*totals.iter().max().unwrap_or(&0) as f64 / sum as f64)
 }
 
+/// One topic's share of the assigned rows, for the report's diagnostic breakdown.
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub struct TopicShare {
+    pub label: String,
+    pub count: usize,
+    pub share: f64,
+}
+
+/// Assign each vector to the centroid with the highest cosine similarity.
+/// Ties break to the lowest centroid index (deterministic). One index per vector.
+/// Precondition: `centroids` is non-empty (callers guard this before calling).
+#[allow(dead_code)]
+pub fn assign_topics(centroids: &[Vec<f32>], vecs: &[Vec<f32>]) -> Vec<usize> {
+    vecs.iter().map(|v| {
+        let mut best = 0usize;
+        let mut best_sim = f32::MIN;
+        for (i, c) in centroids.iter().enumerate() {
+            let s = crate::vectors::cosine(v, c);
+            if s > best_sim {
+                best_sim = s;
+                best = i;
+            }
+        }
+        best
+    }).collect()
+}
+
 const MAX_CHUNK_CHARS: usize = 3500;
 
 #[derive(Serialize)]
@@ -538,5 +566,28 @@ mod tests {
         assert!(rep.total_rows > 0, "eval should still complete and produce a report");
 
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn assign_topics_nearest_with_lowest_index_tiebreak() {
+        let centroids = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let vecs = vec![
+            vec![1.0, 0.0],
+            vec![0.9, 0.1],
+            vec![0.8, 0.2],
+            vec![0.0, 1.0],
+        ];
+        let a = assign_topics(&centroids, &vecs);
+        assert_eq!(a, vec![0, 0, 0, 1]);
+
+        // counts 3:1 → largest share 0.75
+        let mut counts = vec![0usize; centroids.len()];
+        for &t in &a { counts[t] += 1; }
+        let max_share = *counts.iter().max().unwrap() as f64 / a.len() as f64;
+        assert!((max_share - 0.75).abs() < 1e-9, "got {max_share}");
+
+        // a vector equidistant from both centroids ties to the lower index
+        let tie = assign_topics(&centroids, &[vec![1.0, 1.0]]);
+        assert_eq!(tie, vec![0]);
     }
 }
