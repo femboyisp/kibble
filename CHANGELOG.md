@@ -13,6 +13,8 @@ the project is pre-1.0 and unversioned.
   **Auto-runs during `kirby build`** (`[cluster]` config, `k=12` default; fail-soft — skipped without
   an embed backend). Centroids are the seam for a future `eval` topic-balance gate (#25); LLM-named
   labels are a follow-up (#26). Reuses the `data/embeddings` cache. `docs/CLUSTER.md`.
+  - Labels filter a small static **stopword list** so grammar particles (`the`, `and`, `to`, …)
+    never dominate a topic label.
 
 ## `ask` token streaming — `kirby ask` streams live
 
