@@ -145,7 +145,7 @@ pub struct EvalThresholds {
     #[serde(default = "d_max_short")] pub max_short_rate: f64,
     #[serde(default = "d_max_degen")] pub max_degenerate_rate: f64,
     #[serde(default = "d_max_source_share")] pub max_source_share: f64,
-    #[serde(default = "d_max_topic_share")] #[allow(dead_code)] pub max_topic_share: f64,
+    #[serde(default = "d_max_topic_share")] pub max_topic_share: f64,
     #[serde(default = "d_min_distinct2")] pub min_distinct2: f64,
     #[serde(default = "d_short_char_min")] pub short_char_min: usize,
     #[serde(default = "d_max_near_dup")] pub max_near_duplicate_rate: f64,
