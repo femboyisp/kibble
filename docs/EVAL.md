@@ -13,6 +13,29 @@
 - **degenerate_rate** — empty / echo / too-short rows
 - **distinct2** — answer bigram diversity (templated-corpus floor)
 - **max_source_share** — largest source's fraction of rows (from `stats.json`)
+- **max_topic_share** — largest topic's fraction of **train** rows, via nearest-centroid assignment against `data/clusters.json` (skipped if clusters unavailable)
+
+## Topic balance (`max_topic_share`)
+
+When `data/clusters.json` exists (from `kirby cluster`) and an embed backend is configured via `[understand.embed].base_url`, `eval` measures dataset **topic balance**: it embeds each **raw train answer**, assigns it to its nearest cluster centroid, and gates on the largest topic's share of the training set.
+
+**Auto-when-available & fail-soft:**
+Computed only when all of the following hold:
+- `data/clusters.json` is present (written by `kirby cluster` or a previous `kirby build` with `[cluster].enabled`)
+- `[understand.embed].base_url` is set (embed backend configured and reachable)
+- Train split is non-empty
+- The cluster model matches `[understand.embed].model` (**model-match guard**: computed embeddings must be comparable to stored centroids)
+- Centroid and embedding dimensions match (**dimension guard**: no mismatch from model changes)
+
+If any guard fails or embedding errors occur (network, parse, etc.), the metric is **skipped** (returns `None`) and `eval` completes unaffected — the dataset still gets a quality score and report. Dimension mismatches and model mismatches are printed to stderr so you can rebuild.
+
+**Implementation:** reuses the shared `data/embeddings` cache (embeds raw train answers via the same backend as other eval metrics), then runs nearest-centroid assignment (argmax cosine similarity, ties to lowest index) and counts topic shares.
+
+**Config:**
+```toml
+[eval.thresholds]
+max_topic_share = 0.60   # default: largest topic may be at most 60% of train
+```
 
 ## Verdict & gate
 
