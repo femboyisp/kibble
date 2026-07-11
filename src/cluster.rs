@@ -220,6 +220,16 @@ pub fn load_clusters(path: &Path, want_model: &str) -> Option<ClusterResult> {
     Some(cr)
 }
 
+/// Write a clustering result to `repo_root/out` as JSON, creating parent dirs.
+pub fn write_clusters(repo_root: &Path, out: &str, result: &ClusterResult) -> std::io::Result<()> {
+    let path = repo_root.join(out);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, serde_json::to_string(result)?)?;
+    Ok(())
+}
+
 /// Cluster the built dataset's answers and write `[cluster].out`. Fail-soft:
 /// no dataset / no embed backend / embed error → `Ok(None)` with a warning.
 pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io::Result<Option<ClusterResult>> {
@@ -262,11 +272,7 @@ pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io
     };
 
     let result = cluster_from(&answers, &vecs, k, &embed.model);
-    let out = repo_root.join(&cfg.cluster.out);
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&out, serde_json::to_string(&result)?)?;
+    write_clusters(repo_root, &cfg.cluster.out, &result)?;
     Ok(Some(result))
 }
 
@@ -403,6 +409,25 @@ mod tests {
         std::fs::write(&p, empty).unwrap();
         assert!(load_clusters(&p, "nomic").is_none(), "empty centroids must skip");
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_clusters_round_trips() {
+        let dir = std::env::temp_dir().join(format!("kirby_wc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = ClusterResult {
+            k: 2, model: "nomic".into(),
+            centroids: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+            labels: vec!["a".into(), "b".into()],
+            sizes: vec![3, 1], samples: vec!["x".into(), "y".into()],
+        };
+        write_clusters(&dir, "data/clusters.json", &r).unwrap();
+        let back = load_clusters(&dir.join("data/clusters.json"), "nomic").unwrap();
+        assert_eq!(back.centroids, r.centroids);
+        assert_eq!(back.labels, r.labels);
+        assert_eq!(back.sizes, r.sizes);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

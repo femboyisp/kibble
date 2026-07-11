@@ -5,16 +5,16 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
-## Topic rebalancing — `kirby build` caps over-represented topics
+## Rebalancing converges in one build (inline / Approach B)
 
-- **`[cluster].rebalance = true`** makes `kirby build` flatten a skewed training set: it assigns
-  each written-train row to its nearest topic centroid (from `data/clusters.json`) and drops the
-  **farthest-from-centroid** rows of any topic exceeding `[cluster].max_topic_share` (default `0.35`)
-  of the train split. **Train-only**, over the full written train (clean + raw); **fail-soft**
-  (no clusters.json / embed backend / model or dimension mismatch → no-op). Reuses the
-  `data/embeddings` cache and the same centroids `eval` gates on; the drop count is reported as
-  `dropped_topic_rebalanced`. Off by default (it deletes data). First build is a no-op (needs a
-  prior `clusters.json`; convergent over builds — Approach A; inline/hybrid deferred to #32).
+- **`[cluster].rebalance` now clusters the curated train in-memory**, caps over-represented
+  topics against those centroids, and writes them as `data/clusters.json` — so the eval
+  `max_topic_share` gate and the rebalance cap read the **same** centroids and it converges
+  in a single build (fixes #34, where the old "cap against the prior clusters.json, then
+  re-cluster" path oscillated/diverged). The first-build no-op is gone. With rebalance on,
+  `clusters.json` reflects **train-only** topics; off, it clusters all splits as before.
+  One embed + one clustering per build; no new dependency. Replaces the Approach-A
+  mechanism from #31.
 
 ## Topic-balance gate — `eval` reads `clusters.json`
 
