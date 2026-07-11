@@ -66,6 +66,61 @@ pub async fn rebalance_drops(repo_root: &Path, train_answers: &[String]) -> std:
     Ok(topic_cap_drops(&assign, &sims, cr.centroids.len(), cap))
 }
 
+/// The result of an inline rebalance: which train rows to drop, and the clustering
+/// (train-only centroids, post-cap sizes) to persist as clusters.json.
+#[allow(dead_code)]
+pub struct RebalanceOutcome {
+    pub drops: Vec<usize>,
+    pub clusters: crate::cluster::ClusterResult,
+}
+
+/// Cluster the curated train answers in-memory, cap over-represented topics against
+/// those centroids, and return the drop indices plus the clustering to persist.
+/// Fail-soft: rebalance off / empty answers / empty base_url / embed error → `Ok(None)`.
+#[allow(dead_code)]
+pub async fn rebalance_inline(repo_root: &Path, train_answers: &[String]) -> std::io::Result<Option<RebalanceOutcome>> {
+    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    if !cfg.cluster.rebalance || train_answers.is_empty() || cfg.understand.embed.base_url.is_empty() {
+        return Ok(None);
+    }
+    let store_dir = repo_root.join(&cfg.understand.embed.store);
+    let vecs = match crate::embed::EndpointEmbedder::new(&cfg.understand.embed, cfg.network.proxy.as_deref()) {
+        Ok(e) => match crate::vectors::get_or_embed(&e, &store_dir, &cfg.understand.embed.model, train_answers, cfg.understand.embed.batch_size).await {
+            Ok(v) => v,
+            Err(err) => { eprintln!("kirby: rebalance skipped (embed failed): {err}"); return Ok(None); }
+        },
+        Err(err) => { eprintln!("kirby: rebalance skipped (embed init failed): {err}"); return Ok(None); }
+    };
+    if vecs.is_empty() {
+        return Ok(None);
+    }
+    let c = crate::cluster::cluster_from(train_answers, &vecs, cfg.cluster.k, &cfg.understand.embed.model);
+    let assign = crate::cluster::assign_topics(&c.centroids, &vecs);
+    let sims: Vec<f32> = assign.iter().enumerate()
+        .map(|(i, &t)| crate::vectors::cosine(&vecs[i], &c.centroids[t]))
+        .collect();
+    let cap = ((cfg.cluster.max_topic_share * train_answers.len() as f64).floor() as usize).max(1);
+    let drops = topic_cap_drops(&assign, &sims, c.centroids.len(), cap);
+
+    // Recompute post-cap sizes + a surviving sample per topic; keep centroids/labels.
+    let drop_set: std::collections::HashSet<usize> = drops.iter().copied().collect();
+    let kk = c.centroids.len();
+    let mut sizes = vec![0usize; kk];
+    let mut first: Vec<Option<usize>> = vec![None; kk];
+    for (i, &t) in assign.iter().enumerate() {
+        if drop_set.contains(&i) { continue; }
+        sizes[t] += 1;
+        if first[t].is_none() { first[t] = Some(i); }
+    }
+    let samples: Vec<String> = (0..kk)
+        .map(|t| first[t].map(|i| train_answers[i].chars().take(80).collect::<String>()).unwrap_or_default())
+        .collect();
+    let clusters = crate::cluster::ClusterResult {
+        k: c.k, model: c.model, centroids: c.centroids, labels: c.labels, sizes, samples,
+    };
+    Ok(Some(RebalanceOutcome { drops, clusters }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +154,52 @@ mod tests {
         let assign = vec![0, 1, 0, 1];
         let sims = vec![0.5, 0.5, 0.5, 0.5];
         assert!(topic_cap_drops(&assign, &sims, 2, 10).is_empty());
+    }
+
+    #[test]
+    fn inline_pipeline_caps_dominant_topic() {
+        // Two clear groups: 5 near [1,0], 2 near [0,1]. cluster_from(k=2) recovers them;
+        // capping the dominant group (5) at cap=3 drops its 2 lowest-similarity members.
+        let answers: Vec<String> = (0..7).map(|i| format!("doc {i}")).collect();
+        let vecs = vec![
+            vec![1.0, 0.0], vec![0.98, 0.02], vec![0.95, 0.05], vec![0.9, 0.1], vec![0.85, 0.15],
+            vec![0.0, 1.0], vec![0.05, 0.95],
+        ];
+        let c = crate::cluster::cluster_from(&answers, &vecs, 2, "m");
+        let assign = crate::cluster::assign_topics(&c.centroids, &vecs);
+        let sims: Vec<f32> = assign.iter().enumerate()
+            .map(|(i, &t)| crate::vectors::cosine(&vecs[i], &c.centroids[t])).collect();
+        let cap = 3usize;
+        let drops = topic_cap_drops(&assign, &sims, c.centroids.len(), cap);
+        // dominant topic had 5 members → 2 dropped; small topic (2) untouched
+        assert_eq!(drops.len(), 2);
+        // surviving count per topic ≤ cap
+        let dropset: std::collections::HashSet<usize> = drops.iter().copied().collect();
+        let mut counts = vec![0usize; c.centroids.len()];
+        for (i, &t) in assign.iter().enumerate() { if !dropset.contains(&i) { counts[t] += 1; } }
+        assert!(counts.iter().all(|&n| n <= cap), "counts {counts:?} exceed cap {cap}");
+    }
+
+    #[tokio::test]
+    async fn rebalance_inline_failsoft() {
+        let dir = std::env::temp_dir().join(format!("kirby_rbi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ans = vec!["a".to_string(), "b".to_string()];
+
+        // rebalance disabled (default) → None
+        std::fs::write(dir.join("kirby.toml"), "[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n").unwrap();
+        assert!(rebalance_inline(&dir, &ans).await.unwrap().is_none());
+
+        // enabled but embed backend unreachable → None (fail-soft, no panic)
+        std::fs::write(dir.join("kirby.toml"), "[cluster]\nrebalance=true\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\nmodel=\"nomic\"\n").unwrap();
+        assert!(rebalance_inline(&dir, &ans).await.unwrap().is_none());
+
+        // enabled but empty base_url → None
+        std::fs::write(dir.join("kirby.toml"), "[cluster]\nrebalance=true\n[understand.embed]\nbase_url=\"\"\n").unwrap();
+        assert!(rebalance_inline(&dir, &ans).await.unwrap().is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
