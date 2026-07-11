@@ -496,16 +496,19 @@ impl Default for WebConfig {
 
 fn d_cluster_k() -> usize { 12 }
 fn d_cluster_out() -> String { "data/clusters.json".into() }
+fn d_rebalance_share() -> f64 { 0.35 }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct ClusterConfig {
     #[serde(default = "d_cluster_k")] pub k: usize,
     #[serde(default = "default_true")] pub enabled: bool,
     #[serde(default = "d_cluster_out")] pub out: String,
+    #[serde(default)] #[allow(dead_code)] pub rebalance: bool,
+    #[serde(default = "d_rebalance_share")] #[allow(dead_code)] pub max_topic_share: f64,
 }
 impl Default for ClusterConfig {
     fn default() -> Self {
-        ClusterConfig { k: d_cluster_k(), enabled: true, out: d_cluster_out() }
+        ClusterConfig { k: d_cluster_k(), enabled: true, out: d_cluster_out(), rebalance: false, max_topic_share: d_rebalance_share() }
     }
 }
 
@@ -945,5 +948,15 @@ threshold = 0.7
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("main.rs"), "fn main() {}").unwrap();
         assert!(matches!(detect_type(dir.to_str().unwrap(), None), SourceType::Codebase));
+    }
+
+    #[test]
+    fn cluster_rebalance_defaults_and_override() {
+        let d = ClusterConfig::default();
+        assert!(!d.rebalance);
+        assert!((d.max_topic_share - 0.35).abs() < 1e-9);
+        let cfg: KirbyConfig = toml::from_str("[cluster]\nrebalance = true\nmax_topic_share = 0.5\n").unwrap();
+        assert!(cfg.cluster.rebalance);
+        assert!((cfg.cluster.max_topic_share - 0.5).abs() < 1e-9);
     }
 }
