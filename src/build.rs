@@ -101,6 +101,7 @@ pub struct BuildStats {
     pub dropped_filtered: usize,
     pub dropped_near_duplicates: usize,
     pub dropped_semantic_duplicates: usize,
+    pub dropped_topic_rebalanced: usize,
 }
 
 fn write_split(path: &Path, clean_rows: &[Row], raw_rows: &[Row]) -> std::io::Result<usize> {
@@ -449,7 +450,27 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         }
     }
 
-    let curated = curate_split(all_rows, &cfg.curate);
+    let mut curated = curate_split(all_rows, &cfg.curate);
+
+    let mut dropped_topic_rebalanced = 0usize;
+    if cfg.cluster.rebalance {
+        let n_clean = curated.train.clean.len();
+        let mut train_answers: Vec<String> = curated.train.clean.iter()
+            .map(|r| clean_text(last_content(r, "assistant"))).collect();
+        train_answers.extend(curated.train.raw.iter().map(|r| last_content(r, "assistant").to_string()));
+        match crate::rebalance::rebalance_drops(repo_root, &train_answers).await {
+            Ok(drops) if !drops.is_empty() => {
+                let drop_set: std::collections::HashSet<usize> = drops.iter().copied().collect();
+                dropped_topic_rebalanced = drops.len();
+                let mut i = 0usize;
+                curated.train.clean.retain(|_| { let keep = !drop_set.contains(&i); i += 1; keep });
+                let mut j = n_clean;
+                curated.train.raw.retain(|_| { let keep = !drop_set.contains(&j); j += 1; keep });
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("kirby: rebalance skipped: {e}"),
+        }
+    }
 
     let ds_dir = dataset_dir.clone();
     std::fs::create_dir_all(&ds_dir)?;
@@ -491,6 +512,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         "dropped_filtered": curated.dropped_filtered,
         "dropped_near_duplicates": curated.dropped_near_duplicates,
         "dropped_semantic_duplicates": dropped_semantic_duplicates,
+        "dropped_topic_rebalanced": dropped_topic_rebalanced,
         "sources": sources_json,
     });
     std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
@@ -507,7 +529,8 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                     sources: curated.sources, dropped_duplicates: curated.dropped_duplicates,
                     dropped_filtered: curated.dropped_filtered,
                     dropped_near_duplicates: curated.dropped_near_duplicates,
-                    dropped_semantic_duplicates })
+                    dropped_semantic_duplicates,
+                    dropped_topic_rebalanced })
 }
 
 fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()> {
@@ -680,6 +703,33 @@ mod tests {
         let stats_txt = fs::read_to_string(root.join("data/datasets/unsloth/stats.json")).unwrap();
         assert!(stats_txt.contains("\"sources\""));
         assert!(stats_txt.contains("\"ext\""));
+    }
+
+    #[tokio::test]
+    async fn run_build_rebalance_failsoft_without_clusters() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_rb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::write(
+            root.join("ext.jsonl"),
+            r#"{"id":"x","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"there and back again over the hill"}]}"#,
+        ).unwrap();
+        // rebalance enabled, but no clusters.json / no embed backend → fail-soft (0 drops)
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n[cluster]\nrebalance = true\n",
+        ).unwrap();
+
+        let stats = run_build(&root).await.unwrap();
+        assert_eq!(stats.dropped_topic_rebalanced, 0, "no clusters.json → rebalance is a no-op");
+
+        let s: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join("data/datasets/unsloth/stats.json")).unwrap()).unwrap();
+        assert_eq!(s["dropped_topic_rebalanced"], 0);
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]

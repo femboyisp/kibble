@@ -35,7 +35,6 @@ pub fn topic_cap_drops(assign: &[usize], sims: &[f32], k: usize, cap: usize) -> 
 /// answer, then each raw row's verbatim answer). Fail-soft: returns an empty vec when
 /// rebalance is off, there's no clusters.json / embed backend, a model or dimension
 /// mismatch, or an embed error — never errors the caller.
-#[allow(dead_code)]
 pub async fn rebalance_drops(repo_root: &Path, train_answers: &[String]) -> std::io::Result<Vec<usize>> {
     let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
     if !cfg.cluster.rebalance || train_answers.is_empty() || cfg.understand.embed.base_url.is_empty() {
