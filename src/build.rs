@@ -453,21 +453,23 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let mut curated = curate_split(all_rows, &cfg.curate);
 
     let mut dropped_topic_rebalanced = 0usize;
+    let mut inline_clusters: Option<crate::cluster::ClusterResult> = None;
     if cfg.cluster.rebalance {
         let n_clean = curated.train.clean.len();
         let mut train_answers: Vec<String> = curated.train.clean.iter()
             .map(|r| clean_text(last_content(r, "assistant"))).collect();
         train_answers.extend(curated.train.raw.iter().map(|r| last_content(r, "assistant").to_string()));
-        match crate::rebalance::rebalance_drops(repo_root, &train_answers).await {
-            Ok(drops) if !drops.is_empty() => {
-                let drop_set: std::collections::HashSet<usize> = drops.iter().copied().collect();
-                dropped_topic_rebalanced = drops.len();
+        match crate::rebalance::rebalance_inline(repo_root, &train_answers).await {
+            Ok(Some(outcome)) => {
+                let drop_set: std::collections::HashSet<usize> = outcome.drops.iter().copied().collect();
+                dropped_topic_rebalanced = outcome.drops.len();
                 let mut i = 0usize;
                 curated.train.clean.retain(|_| { let keep = !drop_set.contains(&i); i += 1; keep });
                 let mut j = n_clean;
                 curated.train.raw.retain(|_| { let keep = !drop_set.contains(&j); j += 1; keep });
+                inline_clusters = Some(outcome.clusters);
             }
-            Ok(_) => {}
+            Ok(None) => {}
             Err(e) => eprintln!("kirby: rebalance skipped: {e}"),
         }
     }
@@ -517,7 +519,10 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     });
     std::fs::write(ds_dir.join("stats.json"), serde_json::to_string_pretty(&stats)?)?;
 
-    if cfg.cluster.enabled && !cfg.understand.embed.base_url.is_empty() {
+    if let Some(c) = inline_clusters {
+        crate::cluster::write_clusters(repo_root, &cfg.cluster.out, &c)?;
+        println!("Clustered {} rows into {} topics -> {} (inline, rebalanced)", c.sizes.iter().sum::<usize>(), c.k, cfg.cluster.out);
+    } else if cfg.cluster.enabled && !cfg.understand.embed.base_url.is_empty() {
         match crate::cluster::run_cluster(repo_root, None).await {
             Ok(Some(r)) => println!("Clustered {} rows into {} topics -> {}", r.sizes.iter().sum::<usize>(), r.k, cfg.cluster.out),
             Ok(None) => {}

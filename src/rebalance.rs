@@ -30,45 +30,8 @@ pub fn topic_cap_drops(assign: &[usize], sims: &[f32], k: usize, cap: usize) -> 
     drops
 }
 
-/// Compute the train-row indices to drop for topic rebalancing. `train_answers` is
-/// the full written-train answer list in on-disk order (each clean row's cleaned
-/// answer, then each raw row's verbatim answer). Fail-soft: returns an empty vec when
-/// rebalance is off, there's no clusters.json / embed backend, a model or dimension
-/// mismatch, or an embed error — never errors the caller.
-pub async fn rebalance_drops(repo_root: &Path, train_answers: &[String]) -> std::io::Result<Vec<usize>> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
-    if !cfg.cluster.rebalance || train_answers.is_empty() || cfg.understand.embed.base_url.is_empty() {
-        return Ok(Vec::new());
-    }
-    let cr = match crate::cluster::load_clusters(&repo_root.join(&cfg.cluster.out), &cfg.understand.embed.model) {
-        Some(cr) => cr,
-        None => return Ok(Vec::new()),
-    };
-    let store_dir = repo_root.join(&cfg.understand.embed.store);
-    let vecs = match crate::embed::EndpointEmbedder::new(&cfg.understand.embed, cfg.network.proxy.as_deref()) {
-        Ok(e) => match crate::vectors::get_or_embed(&e, &store_dir, &cfg.understand.embed.model, train_answers, cfg.understand.embed.batch_size).await {
-            Ok(v) => v,
-            Err(err) => { eprintln!("kirby: rebalance skipped (embed failed): {err}"); return Ok(Vec::new()); }
-        },
-        Err(err) => { eprintln!("kirby: rebalance skipped (embed init failed): {err}"); return Ok(Vec::new()); }
-    };
-    if vecs.is_empty() || cr.centroids[0].len() != vecs[0].len() {
-        if !vecs.is_empty() {
-            eprintln!("kirby: rebalance skipped — centroid dim {} != embedding dim {}", cr.centroids[0].len(), vecs[0].len());
-        }
-        return Ok(Vec::new());
-    }
-    let assign = crate::cluster::assign_topics(&cr.centroids, &vecs);
-    let sims: Vec<f32> = assign.iter().enumerate()
-        .map(|(i, &t)| crate::vectors::cosine(&vecs[i], &cr.centroids[t]))
-        .collect();
-    let cap = ((cfg.cluster.max_topic_share * train_answers.len() as f64).floor() as usize).max(1);
-    Ok(topic_cap_drops(&assign, &sims, cr.centroids.len(), cap))
-}
-
 /// The result of an inline rebalance: which train rows to drop, and the clustering
 /// (train-only centroids, post-cap sizes) to persist as clusters.json.
-#[allow(dead_code)]
 pub struct RebalanceOutcome {
     pub drops: Vec<usize>,
     pub clusters: crate::cluster::ClusterResult,
@@ -77,7 +40,6 @@ pub struct RebalanceOutcome {
 /// Cluster the curated train answers in-memory, cap over-represented topics against
 /// those centroids, and return the drop indices plus the clustering to persist.
 /// Fail-soft: rebalance off / empty answers / empty base_url / embed error → `Ok(None)`.
-#[allow(dead_code)]
 pub async fn rebalance_inline(repo_root: &Path, train_answers: &[String]) -> std::io::Result<Option<RebalanceOutcome>> {
     let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
     if !cfg.cluster.rebalance || train_answers.is_empty() || cfg.understand.embed.base_url.is_empty() {
@@ -198,29 +160,6 @@ mod tests {
         // enabled but empty base_url → None
         std::fs::write(dir.join("kirby.toml"), "[cluster]\nrebalance=true\n[understand.embed]\nbase_url=\"\"\n").unwrap();
         assert!(rebalance_inline(&dir, &ans).await.unwrap().is_none());
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn rebalance_drops_failsoft() {
-        let dir = std::env::temp_dir().join(format!("kirby_rb_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let ans = vec!["a".to_string(), "b".to_string()];
-
-        // rebalance disabled (default) → empty
-        std::fs::write(dir.join("kirby.toml"), "[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n").unwrap();
-        assert!(rebalance_drops(&dir, &ans).await.unwrap().is_empty());
-
-        // enabled but no clusters.json → empty
-        std::fs::write(dir.join("kirby.toml"), "[cluster]\nrebalance=true\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\nmodel=\"nomic\"\n").unwrap();
-        assert!(rebalance_drops(&dir, &ans).await.unwrap().is_empty());
-
-        // enabled + clusters.json but model mismatch → empty (load_clusters guard; no network)
-        std::fs::create_dir_all(dir.join("data")).unwrap();
-        std::fs::write(dir.join("data/clusters.json"), r#"{"k":1,"model":"other","centroids":[[1.0,0.0]],"labels":["a"],"sizes":[1],"samples":["x"]}"#).unwrap();
-        assert!(rebalance_drops(&dir, &ans).await.unwrap().is_empty());
 
         std::fs::remove_dir_all(&dir).ok();
     }
