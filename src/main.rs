@@ -33,6 +33,7 @@ mod soul;
 mod mcp;
 mod crawl;
 mod index;
+mod rebalance;
 mod retrieve;
 mod ask;
 
