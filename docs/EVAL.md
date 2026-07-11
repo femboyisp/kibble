@@ -19,6 +19,8 @@
 
 When `data/clusters.json` exists (from `kirby cluster`) and an embed backend is configured via `[understand.embed].base_url`, `eval` measures dataset **topic balance**: it embeds each **raw train answer**, assigns it to its nearest cluster centroid, and gates on the largest topic's share of the training set. The `max_topic_share` metric counts toward the quality score / overall PASS and is enforced by `--strict` exactly like every other metric — no separate flag.
 
+**Note:** `kirby build` can *reduce* topic imbalance via `[cluster].rebalance` (build-side cap, default off), while `eval` *measures* it (eval-side gate). The build cap is distinct from the eval gate; set the cap below the gate so rebalancing makes the gate pass. See `docs/CLUSTER.md#cap-vs-gate` and `docs/CLUSTER.md#rebalancing` for details.
+
 **Auto-when-available & fail-soft:**
 Computed only when all of the following hold:
 - `data/clusters.json` is present (written by `kirby cluster` or a previous `kirby build` with `[cluster].enabled`)

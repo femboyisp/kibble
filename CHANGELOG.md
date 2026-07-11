@@ -5,6 +5,17 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Topic rebalancing — `kirby build` caps over-represented topics
+
+- **`[cluster].rebalance = true`** makes `kirby build` flatten a skewed training set: it assigns
+  each written-train row to its nearest topic centroid (from `data/clusters.json`) and drops the
+  **farthest-from-centroid** rows of any topic exceeding `[cluster].max_topic_share` (default `0.35`)
+  of the train split. **Train-only**, over the full written train (clean + raw); **fail-soft**
+  (no clusters.json / embed backend / model or dimension mismatch → no-op). Reuses the
+  `data/embeddings` cache and the same centroids `eval` gates on; the drop count is reported as
+  `dropped_topic_rebalanced`. Off by default (it deletes data). First build is a no-op (needs a
+  prior `clusters.json`; convergent over builds — Approach A; inline/hybrid deferred to #32).
+
 ## Topic-balance gate — `eval` reads `clusters.json`
 
 - **`kirby eval` adds a `max_topic_share` metric** (stage C of clustering, #25): it assigns each

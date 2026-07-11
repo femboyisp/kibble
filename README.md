@@ -221,9 +221,11 @@ are stored in `clusters.json` and feed a future dataset-balance evaluation gate 
 
 ```toml
 [cluster]
-k       = 12                  # default: target number of topics
-enabled = true               # default
-out     = "data/clusters.json" # default
+k               = 12                   # default: target number of topics
+enabled         = true                 # default
+out             = "data/clusters.json" # default
+rebalance       = false                # default: cap over-represented topics in build
+max_topic_share = 0.35                 # default: cap topics at 35% of train (build-side)
 
 [understand.embed]
 base_url = "http://hack-mini.lan:8090/v1"  # reused from understand layer
@@ -241,8 +243,9 @@ kirby cluster --json   # emit JSON (see docs/CLUSTER.md)
 
 At the end of `kirby build`, if `[cluster].enabled = true` and the embed backend is configured,
 clustering runs automatically: topics are discovered, written to `clusters.json`, and the topic
-breakdown is printed. Future: use centroids to gate dataset-balance (issue #25) and LLM-named labels
-(issue #26). See `docs/CLUSTER.md` for full details.
+breakdown is printed. When `[cluster].rebalance = true` and `clusters.json` is present,
+`kirby build` also caps over-represented topics by dropping their fringe rows. Future: use centroids to
+gate dataset-balance (issue #25) and LLM-named labels (issue #26). See `docs/CLUSTER.md` for full details.
 
 ## Retrieve / search
 

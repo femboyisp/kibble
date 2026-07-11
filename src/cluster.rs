@@ -183,6 +183,43 @@ pub fn cluster_from(texts: &[String], vecs: &[Vec<f32>], k: usize, model: &str) 
     ClusterResult { k: kk, model: model.to_string(), centroids, labels, sizes, samples }
 }
 
+/// Assign each vector to the centroid with the highest cosine similarity.
+/// Ties break to the lowest centroid index (deterministic). One index per vector.
+/// Precondition: `centroids` is non-empty (callers guard this before calling).
+pub fn assign_topics(centroids: &[Vec<f32>], vecs: &[Vec<f32>]) -> Vec<usize> {
+    vecs.iter().map(|v| {
+        let mut best = 0usize;
+        let mut best_sim = f32::MIN;
+        for (i, c) in centroids.iter().enumerate() {
+            let s = crate::vectors::cosine(v, c);
+            if s > best_sim {
+                best_sim = s;
+                best = i;
+            }
+        }
+        best
+    }).collect()
+}
+
+/// Load `clusters.json`, guarding that its embedding model matches the configured
+/// one (centroids are only comparable in the same space). Returns `None` on
+/// missing/unparseable file, model mismatch, or empty centroids.
+pub fn load_clusters(path: &Path, want_model: &str) -> Option<ClusterResult> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let cr: ClusterResult = serde_json::from_str(&text).ok()?;
+    if cr.model != want_model {
+        eprintln!(
+            "kirby: clusters.json model '{}' != embed model '{}' — skipping (rebuild/re-cluster)",
+            cr.model, want_model
+        );
+        return None;
+    }
+    if cr.centroids.is_empty() {
+        return None;
+    }
+    Some(cr)
+}
+
 /// Cluster the built dataset's answers and write `[cluster].out`. Fail-soft:
 /// no dataset / no embed backend / embed error → `Ok(None)` with a warning.
 pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io::Result<Option<ClusterResult>> {
@@ -324,5 +361,48 @@ mod tests {
                 assert!(!is_stopword(term), "stopword {term:?} in label {label:?}");
             }
         }
+    }
+
+    #[test]
+    fn assign_topics_nearest_with_lowest_index_tiebreak() {
+        let centroids = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let vecs = vec![
+            vec![1.0, 0.0],
+            vec![0.9, 0.1],
+            vec![0.8, 0.2],
+            vec![0.0, 1.0],
+        ];
+        let a = assign_topics(&centroids, &vecs);
+        assert_eq!(a, vec![0, 0, 0, 1]);
+
+        // counts 3:1 → largest share 0.75
+        let mut counts = vec![0usize; centroids.len()];
+        for &t in &a { counts[t] += 1; }
+        let max_share = *counts.iter().max().unwrap() as f64 / a.len() as f64;
+        assert!((max_share - 0.75).abs() < 1e-9, "got {max_share}");
+
+        // a vector equidistant from both centroids ties to the lower index
+        let tie = assign_topics(&centroids, &[vec![1.0, 1.0]]);
+        assert_eq!(tie, vec![0]);
+    }
+
+    #[test]
+    fn load_clusters_guards_model_and_emptiness() {
+        let dir = std::env::temp_dir().join(format!("kirby_lc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("clusters.json");
+
+        let good = r#"{"k":2,"model":"nomic","centroids":[[1.0,0.0],[0.0,1.0]],"labels":["a","b"],"sizes":[1,1],"samples":["x","y"]}"#;
+        std::fs::write(&p, good).unwrap();
+        assert!(load_clusters(&p, "nomic").is_some());
+        assert!(load_clusters(&p, "other").is_none(), "model mismatch must skip");
+        assert!(load_clusters(&dir.join("missing.json"), "nomic").is_none(), "missing file must skip");
+
+        let empty = r#"{"k":0,"model":"nomic","centroids":[],"labels":[],"sizes":[],"samples":[]}"#;
+        std::fs::write(&p, empty).unwrap();
+        assert!(load_clusters(&p, "nomic").is_none(), "empty centroids must skip");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
