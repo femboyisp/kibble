@@ -1,5 +1,6 @@
 //! Build-side topic rebalancing: cap over-represented topics by dropping their
-//! fringe (farthest-from-centroid) rows, using the existing clusters.json centroids.
+//! fringe (farthest-from-centroid) rows, against centroids clustered in-memory from
+//! the curated train — which are then persisted as clusters.json (measure == cap).
 
 use std::path::Path;
 
