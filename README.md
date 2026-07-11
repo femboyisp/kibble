@@ -217,7 +217,8 @@ Keys come from `EMBED_API_KEY` / `OPENAI_API_KEY` (env only, optional on a trust
 `kirby cluster` groups the built dataset's answers into topics using **deterministic spherical k-means**
 (k-means++ seeding, fixed PRNG seed, up to 50 iterations) on their embeddings. Each topic is labeled
 by its most **distinctive terms** (high TF-IDF in-cluster, rare across clusters; no LLM). Centroids
-are stored in `clusters.json` and feed a future dataset-balance evaluation gate (issue #25).
+are stored in `clusters.json` and feed the `eval` dataset-balance gate (`max_topic_share`, #25)
+and build-time topic rebalancing.
 
 ```toml
 [cluster]

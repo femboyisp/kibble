@@ -142,12 +142,15 @@ Rebalancing is **single-pass and deterministic**: it assigns each row once, drop
 
 Rebalancing gracefully skips if:
 - `[cluster].rebalance` is false (default)
+- the train split is empty
 - `[understand.embed].base_url` is empty or unreachable
-- The embed backend's model does not match the computed clusters' model (model-mismatch guard)
-- Centroid and embedding dimensions mismatch (dimension guard)
-- An embedding error occurs (network, parse, etc.)
+- an embedding error occurs (backend unreachable, init failure, etc.)
 
-In every skip case the build **completes unaffected** — the full dataset is written and `stats.json` records `dropped_topic_rebalanced: 0`. The quieter skips (rebalance off, empty `base_url`) are silent; the cases worth flagging print a one-line note to **stderr** — a model mismatch (`kirby: clusters.json model '…' != embed model '…' — skipping …`), an embed failure (`kirby: rebalance skipped (embed failed): …`), or a dimension mismatch (`kirby: rebalance skipped — centroid dim … != embedding dim …`).
+(Because the inline path clusters with the *same* embedding model it just used to embed the
+train answers, the model-mismatch and dimension mismatches that the *eval* gate guards against
+cannot arise here — the centroids and the vectors are produced together.)
+
+In every skip case the build **completes unaffected** — the full dataset is written and `stats.json` records `dropped_topic_rebalanced: 0`. The quieter skips (rebalance off, empty train, empty `base_url`) are silent; an embed failure prints a one-line note to **stderr** — `kirby: rebalance skipped (embed init failed): …` or `kirby: rebalance skipped (embed failed): …` (and, for an unexpected error, `kirby: rebalance skipped: …`).
 
 ### Stats reporting
 
