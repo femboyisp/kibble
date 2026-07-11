@@ -503,8 +503,8 @@ pub struct ClusterConfig {
     #[serde(default = "d_cluster_k")] pub k: usize,
     #[serde(default = "default_true")] pub enabled: bool,
     #[serde(default = "d_cluster_out")] pub out: String,
-    #[serde(default)] #[allow(dead_code)] pub rebalance: bool,
-    #[serde(default = "d_rebalance_share")] #[allow(dead_code)] pub max_topic_share: f64,
+    #[serde(default)] pub rebalance: bool,
+    #[serde(default = "d_rebalance_share")] pub max_topic_share: f64,
 }
 impl Default for ClusterConfig {
     fn default() -> Self {
@@ -547,7 +547,6 @@ pub struct KirbyConfig {
     #[serde(default)]
     pub web: WebConfig,
     #[serde(default)]
-    #[allow(dead_code)]
     pub cluster: ClusterConfig,
 }
 
