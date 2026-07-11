@@ -241,11 +241,7 @@ kirby cluster --k 8    # cluster into exactly 8 topics
 kirby cluster --json   # emit JSON (see docs/CLUSTER.md)
 ```
 
-At the end of `kirby build`, if `[cluster].enabled = true` and the embed backend is configured,
-clustering runs automatically: topics are discovered, written to `clusters.json`, and the topic
-breakdown is printed. When `[cluster].rebalance = true` and `clusters.json` is present,
-`kirby build` also caps over-represented topics by dropping their fringe rows. Future: use centroids to
-gate dataset-balance (issue #25) and LLM-named labels (issue #26). See `docs/CLUSTER.md` for full details.
+When `[cluster].rebalance = true`, `kirby build` clusters the curated train in-memory, caps over-represented topics by dropping their fringe rows, and writes the resulting `clusters.json` — so `eval` reads the same centroids and converges in one build. When rebalance is off and `[cluster].enabled = true`, clustering runs on all splits at the end of build (unchanged path). Future: LLM-named labels (issue #26). See `docs/CLUSTER.md` for full details.
 
 ## Retrieve / search
 
