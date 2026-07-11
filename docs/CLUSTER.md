@@ -154,7 +154,7 @@ Rebalancing gracefully skips if:
 - Centroid and embedding dimensions mismatch (dimension guard)
 - An embedding error occurs (network, parse, etc.)
 
-In all cases, a note is printed to stderr (`kirby: rebalance skipped — <reason>`) and the build **completes unaffected**, with the full dataset written and `dropped_topic_rebalanced: 0` in `stats.json`.
+In every skip case the build **completes unaffected** — the full dataset is written and `stats.json` records `dropped_topic_rebalanced: 0`. The quieter skips (rebalance off, no `data/clusters.json`, empty `base_url`) are silent; the cases worth flagging print a one-line note to **stderr** — a model mismatch (`kirby: clusters.json model '…' != embed model '…' — skipping …`), an embed failure (`kirby: rebalance skipped (embed failed): …`), or a dimension mismatch (`kirby: rebalance skipped — centroid dim … != embedding dim …`).
 
 ### Stats reporting
 
