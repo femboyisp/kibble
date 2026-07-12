@@ -289,11 +289,12 @@ Sources:
   [1] [local] src/net.rs  "retry backoff implementation"  (0.041)
   [2] [web] https://blog.rust-lang.org/example-post  "Backoff strategies for reliable clients"
 
-(2 source(s) · 2 search(es))
+(2 cited · 2 search(es))
 ```
 
 `--json` sources gain a `"kind"` field (`"local"` or `"web"`) instead of the bracket tag; web
-sources still have a `"score"` key for shape stability, but it's always `0.0`:
+sources still have a `"score"` key for shape stability, but it's always `0.0`. The `"retrieved"`
+array mirrors the same shape (top few passages that fed the answer):
 
 ```json
 {
@@ -302,6 +303,10 @@ sources still have a `"score"` key for shape stability, but it's always `0.0`:
   "sources": [
     { "n": 1, "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
     { "n": 2, "kind": "web", "source": "https://blog.rust-lang.org/example-post", "title": "Backoff strategies for reliable clients", "score": 0.0 }
+  ],
+  "retrieved": [
+    { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
+    { "kind": "web", "source": "https://blog.rust-lang.org/example-post", "title": "Backoff strategies for reliable clients", "score": 0.0 }
   ],
   "searches": 2
 }
@@ -386,7 +391,7 @@ at least one refined search before giving up), `ask` doesn't just print an apolo
 
   ```
   $ kirby ask "who wrote the original BASIC interpreter" --chance
-  ⚠ Not in your corpus — general knowledge (may be wrong):
+  ⚠ Not in your corpus — general knowledge, may be out of date. Verify independently.
   BASIC was created in 1964 by John Kemeny and Thomas Kurtz at Dartmouth College.
   ```
 
