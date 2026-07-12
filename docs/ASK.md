@@ -70,12 +70,90 @@ the model's citations stay stable even as it searches more.
 with a better, more specific query and try again; only after genuinely trying, if still unfound,
 reply with exactly `NOTFOUND` and nothing else — never invent facts that aren't in the passages.
 
+## Grounding & sources
+
+`ask` always shows its grounding — whether the answer is rooted in the corpus or general knowledge:
+
+**State 1 — cited:** The model wrote `[n]` citation markers in the answer. Only passages actually
+cited (`[n]` appearing in the answer) show up in the `Sources:` list — a model can retrieve ten
+passages and cite three; the other seven were context, not evidence.
+
+```
+Retries use exponential backoff with jitter: the delay doubles each attempt, capped
+at a maximum, with up to ±20% random jitter added to avoid thundering-herd retries
+across concurrent callers [1][2].
+
+Sources:
+  [1] [local] src/net.rs  "retry backoff implementation"  (0.041)
+  [2] [local] docs/RETRIEVE.md  "fail-soft behavior"  (0.028)
+
+(2 cited · 2 search(es))
+```
+
+**State 2 — grounded, uncited:** Retrieval ran, the model answered from the corpus, but emitted no
+`[n]` citation markers. This is common with small local models. Instead of `0 source(s)`, `ask`
+shows a `References (retrieved — the model didn't mark citations):` block listing the top 3
+retrieved passages by retrieval score, and a footer `(0 cited · R retrieved · M search(es))`.
+Importantly, `grounded: true` stays set — the answer is still grounded in the corpus, just
+without explicit markers.
+
+```
+Retries use exponential backoff with jitter to avoid thundering-herd retries.
+
+References (retrieved — the model didn't mark citations):
+  [local] src/net.rs  "retry backoff implementation"  (0.082)
+  [local] docs/RETRIEVE.md  "fail-soft behavior"  (0.071)
+  [local] README.md  "backoff strategy"  (0.065)
+
+(0 cited · 5 retrieved · 2 search(es))
+```
+
+**State 3 — not in corpus:** The model returned `NOTFOUND` (unable to answer from the corpus). When
+`--chance` is passed or the user selects "try anyway" at the not-found prompt, a general-knowledge
+answer is provided, flagged clearly and ungrounded (`grounded: false`):
+
+```
+⚠ Not in your corpus — general knowledge, may be out of date. Verify independently.
+BASIC was created in 1964 by John Kemeny and Thomas Kurtz at Dartmouth College.
+```
+
+**Footer meanings:** The footer `(N cited · M search(es))` or `(0 cited · R retrieved · M
+search(es))` communicates the grounding state:
+- `N cited` — N passages were explicitly cited with `[n]` markers in the answer. Always paired with
+  the number of searches.
+- `0 cited · R retrieved` — no explicit citations, but R passages were retrieved and are shown in
+  the `References` block for you to judge. The answer is still grounded.
+- If `grounded: false`, neither block appears (just the warning banner).
+
+**JSON output:** The `retrieved` array in `answer_json` (bounded to the top 3 by retrieval score)
+serves as the attribution when the model emitted no citations. Each `retrieved` entry has `kind`
+(`local` or `web`), `source`, `title`, and `score`:
+
+```json
+{
+  "answer": "Retries use exponential backoff with jitter …",
+  "grounded": true,
+  "sources": [],
+  "retrieved": [
+    { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.082 },
+    { "kind": "local", "source": "docs/RETRIEVE.md", "title": "fail-soft behavior", "score": 0.071 },
+    { "kind": "local", "source": "README.md", "title": "backoff strategy", "score": 0.065 }
+  ],
+  "searches": 2
+}
+```
+
+**Honest limitation:** A model that skips the `NOTFOUND` signal (always answering from general
+knowledge instead) could be labeled grounded-uncited — the retrieved references let you judge
+whether the answer is actually rooted in your corpus. A follow-up will auto-downgrade the
+relevance score if the model's answer doesn't match the retrieved passages.
+
 ## Citations & output
 
-Only passages actually cited (`[n]` appearing in the answer) show up in the `Sources:` list — a
-model can retrieve ten passages and cite three; the other seven were context, not evidence.
+This section covers the `--show-context` and `--json` shapes; see **Grounding & sources** above
+for the three grounding states (cited / retrieved-fallback / ungrounded) and their footers.
 
-**Human output** (default):
+**Human output** (default) — a cited answer (state 1):
 
 ```
 $ kirby ask "how does the retry backoff work"
@@ -84,30 +162,35 @@ at a maximum, with up to ±20% random jitter added to avoid thundering-herd retr
 across concurrent callers [1][2].
 
 Sources:
-  [1] src/net.rs  "retry backoff implementation"  (0.041)
-  [2] docs/RETRIEVE.md  "fail-soft behavior"  (0.028)
+  [1] [local] src/net.rs  "retry backoff implementation"  (0.041)
+  [2] [local] docs/RETRIEVE.md  "fail-soft behavior"  (0.028)
 
-(2 source(s) · 2 search(es))
+(2 cited · 2 search(es))
 ```
 
 `--show-context` additionally lists every retrieved passage (cited or not):
 
 ```
 Retrieved:
-  [1] src/net.rs — fn backoff(attempt: u32) -> Duration { let base = ...
-  [2] docs/RETRIEVE.md — Fail-soft / lexical-only behavior kirby search never re...
-  [3] docs/BENCH.md — retry/backoff is also used by the research method's fetc...
+  [1] [local] src/net.rs — fn backoff(attempt: u32) -> Duration { let base = ...
+  [2] [local] docs/RETRIEVE.md — Fail-soft / lexical-only behavior kirby search never re...
+  [3] [local] docs/BENCH.md — retry/backoff is also used by the research method's fetc...
 ```
 
-**`--json`** — a stable machine-readable shape:
+**`--json`** — a stable machine-readable shape (`retrieved` holds the top few passages that fed
+the answer, so consumers get attribution even when the model emitted no `[n]` markers):
 
 ```json
 {
   "answer": "Retries use exponential backoff with jitter ... [1][2].",
   "grounded": true,
   "sources": [
-    { "n": 1, "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
-    { "n": 2, "source": "docs/RETRIEVE.md", "title": "fail-soft behavior", "score": 0.028 }
+    { "n": 1, "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
+    { "n": 2, "kind": "local", "source": "docs/RETRIEVE.md", "title": "fail-soft behavior", "score": 0.028 }
+  ],
+  "retrieved": [
+    { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
+    { "kind": "local", "source": "docs/RETRIEVE.md", "title": "fail-soft behavior", "score": 0.028 }
   ],
   "searches": 2
 }
@@ -206,11 +289,12 @@ Sources:
   [1] [local] src/net.rs  "retry backoff implementation"  (0.041)
   [2] [web] https://blog.rust-lang.org/example-post  "Backoff strategies for reliable clients"
 
-(2 source(s) · 2 search(es))
+(2 cited · 2 search(es))
 ```
 
 `--json` sources gain a `"kind"` field (`"local"` or `"web"`) instead of the bracket tag; web
-sources still have a `"score"` key for shape stability, but it's always `0.0`:
+sources still have a `"score"` key for shape stability, but it's always `0.0`. The `"retrieved"`
+array mirrors the same shape (top few passages that fed the answer):
 
 ```json
 {
@@ -219,6 +303,10 @@ sources still have a `"score"` key for shape stability, but it's always `0.0`:
   "sources": [
     { "n": 1, "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
     { "n": 2, "kind": "web", "source": "https://blog.rust-lang.org/example-post", "title": "Backoff strategies for reliable clients", "score": 0.0 }
+  ],
+  "retrieved": [
+    { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
+    { "kind": "web", "source": "https://blog.rust-lang.org/example-post", "title": "Backoff strategies for reliable clients", "score": 0.0 }
   ],
   "searches": 2
 }
@@ -303,7 +391,7 @@ at least one refined search before giving up), `ask` doesn't just print an apolo
 
   ```
   $ kirby ask "who wrote the original BASIC interpreter" --chance
-  ⚠ Not in your corpus — general knowledge (may be wrong):
+  ⚠ Not in your corpus — general knowledge, may be out of date. Verify independently.
   BASIC was created in 1964 by John Kemeny and Thomas Kurtz at Dartmouth College.
   ```
 
