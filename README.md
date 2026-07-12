@@ -227,6 +227,7 @@ enabled         = true                 # default
 out             = "data/clusters.json" # default
 rebalance       = false                # default: cap over-represented topics in build
 max_topic_share = 0.35                 # default: cap topics at 35% of train (build-side)
+llm_labels      = false                # default: opt-in for LLM-named labels
 
 [understand.embed]
 base_url = "http://hack-mini.lan:8090/v1"  # reused from understand layer
@@ -242,7 +243,7 @@ kirby cluster --k 8    # cluster into exactly 8 topics
 kirby cluster --json   # emit JSON (see docs/CLUSTER.md)
 ```
 
-When `[cluster].rebalance = true`, `kirby build` clusters the curated train in-memory, caps over-represented topics by dropping their fringe rows, and writes the resulting `clusters.json` — so `eval` reads the same centroids and converges in one build. When rebalance is off and `[cluster].enabled = true`, clustering runs on all splits at the end of build (unchanged path). Future: LLM-named labels (issue #26). See `docs/CLUSTER.md` for full details.
+When `[cluster].rebalance = true`, `kirby build` clusters the curated train in-memory, caps over-represented topics by dropping their fringe rows, and writes the resulting `clusters.json` — so `eval` reads the same centroids and converges in one build. When rebalance is off and `[cluster].enabled = true`, clustering runs on all splits at the end of build (unchanged path). Set `[cluster].llm_labels = true` to replace distinctive-term labels with LLM-generated topic names (reuses the `[ask]` endpoint; fail-soft if unavailable). See `docs/CLUSTER.md` for full details.
 
 ## Retrieve / search
 

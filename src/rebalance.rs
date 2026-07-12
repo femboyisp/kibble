@@ -78,9 +78,10 @@ pub async fn rebalance_inline(repo_root: &Path, train_answers: &[String]) -> std
     let samples: Vec<String> = (0..kk)
         .map(|t| first[t].map(|i| train_answers[i].chars().take(80).collect::<String>()).unwrap_or_default())
         .collect();
-    let clusters = crate::cluster::ClusterResult {
+    let mut clusters = crate::cluster::ClusterResult {
         k: c.k, model: c.model, centroids: c.centroids, labels: c.labels, sizes, samples,
     };
+    crate::cluster::apply_llm_labels(&cfg, &mut clusters).await;
     Ok(Some(RebalanceOutcome { drops, clusters }))
 }
 

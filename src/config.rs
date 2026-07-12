@@ -505,10 +505,11 @@ pub struct ClusterConfig {
     #[serde(default = "d_cluster_out")] pub out: String,
     #[serde(default)] pub rebalance: bool,
     #[serde(default = "d_rebalance_share")] pub max_topic_share: f64,
+    #[serde(default)] pub llm_labels: bool,
 }
 impl Default for ClusterConfig {
     fn default() -> Self {
-        ClusterConfig { k: d_cluster_k(), enabled: true, out: d_cluster_out(), rebalance: false, max_topic_share: d_rebalance_share() }
+        ClusterConfig { k: d_cluster_k(), enabled: true, out: d_cluster_out(), rebalance: false, max_topic_share: d_rebalance_share(), llm_labels: false }
     }
 }
 
@@ -957,5 +958,12 @@ threshold = 0.7
         let cfg: KirbyConfig = toml::from_str("[cluster]\nrebalance = true\nmax_topic_share = 0.5\n").unwrap();
         assert!(cfg.cluster.rebalance);
         assert!((cfg.cluster.max_topic_share - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cluster_llm_labels_default_and_override() {
+        assert!(!ClusterConfig::default().llm_labels);
+        let cfg: KirbyConfig = toml::from_str("[cluster]\nllm_labels = true\n").unwrap();
+        assert!(cfg.cluster.llm_labels);
     }
 }
