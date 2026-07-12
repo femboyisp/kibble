@@ -274,9 +274,11 @@ the full behavior, output shapes, and fail-soft details.
 `search`, then lets a served LLM call a `search_corpus` tool up to `[ask].max_rounds` times to dig
 further before answering with `[n]` citations — or, when the corpus doesn't cover it, an
 interactive not-found flow (provide a source & retry / add detail & retry / `--chance`
-general-knowledge fallback, flagged ungrounded). Reuses the `retrieve` index and a shared
-OpenAI-compatible chat helper (also used by `bench`); retrieval stays fail-soft, but `ask` needs a
-served LLM (`[ask].base_url`) — that part is a hard dependency, unlike `search`.
+general-knowledge fallback, flagged ungrounded). **Always shows grounding:** cited sources, or the
+retrieved passages that fed an uncited answer, or a `⚠` when it's general knowledge. Reuses the
+`retrieve` index and a shared OpenAI-compatible chat helper (also used by `bench`); retrieval stays
+fail-soft, but `ask` needs a served LLM (`[ask].base_url`) — that part is a hard dependency, unlike
+`search`.
 
 ```toml
 [ask]

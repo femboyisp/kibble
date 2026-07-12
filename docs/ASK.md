@@ -70,6 +70,84 @@ the model's citations stay stable even as it searches more.
 with a better, more specific query and try again; only after genuinely trying, if still unfound,
 reply with exactly `NOTFOUND` and nothing else — never invent facts that aren't in the passages.
 
+## Grounding & sources
+
+`ask` always shows its grounding — whether the answer is rooted in the corpus or general knowledge:
+
+**State 1 — cited:** The model wrote `[n]` citation markers in the answer. Only passages actually
+cited (`[n]` appearing in the answer) show up in the `Sources:` list — a model can retrieve ten
+passages and cite three; the other seven were context, not evidence.
+
+```
+Retries use exponential backoff with jitter: the delay doubles each attempt, capped
+at a maximum, with up to ±20% random jitter added to avoid thundering-herd retries
+across concurrent callers [1][2].
+
+Sources:
+  [1] src/net.rs  "retry backoff implementation"  (0.041)
+  [2] docs/RETRIEVE.md  "fail-soft behavior"  (0.028)
+
+(2 cited · 2 search(es))
+```
+
+**State 2 — grounded, uncited:** Retrieval ran, the model answered from the corpus, but emitted no
+`[n]` citation markers. This is common with small local models. Instead of `0 source(s)`, `ask`
+shows a `References (retrieved — the model didn't mark citations):` block listing the top 3
+retrieved passages by retrieval score, and a footer `(0 cited · R retrieved · M search(es))`.
+Importantly, `grounded: true` stays set — the answer is still grounded in the corpus, just
+without explicit markers.
+
+```
+Retries use exponential backoff with jitter to avoid thundering-herd retries.
+
+References (retrieved — the model didn't mark citations):
+  [local] src/net.rs  "retry backoff implementation"  (0.082)
+  [local] docs/RETRIEVE.md  "fail-soft behavior"  (0.071)
+  [local] README.md  "backoff strategy"  (0.065)
+
+(0 cited · 5 retrieved · 2 search(es))
+```
+
+**State 3 — not in corpus:** The model returned `NOTFOUND` (unable to answer from the corpus). When
+`--chance` is passed or the user selects "try anyway" at the not-found prompt, a general-knowledge
+answer is provided, flagged clearly and ungrounded (`grounded: false`):
+
+```
+⚠ Not in your corpus — general knowledge, may be out of date. Verify independently.
+BASIC was created in 1964 by John Kemeny and Thomas Kurtz at Dartmouth College.
+```
+
+**Footer meanings:** The footer `(N cited · M search(es))` or `(0 cited · R retrieved · M
+search(es))` communicates the grounding state:
+- `N cited` — N passages were explicitly cited with `[n]` markers in the answer. Always paired with
+  the number of searches.
+- `0 cited · R retrieved` — no explicit citations, but R passages were retrieved and are shown in
+  the `References` block for you to judge. The answer is still grounded.
+- If `grounded: false`, neither block appears (just the warning banner).
+
+**JSON output:** The `retrieved` array in `answer_json` (bounded to the top 3 by retrieval score)
+serves as the attribution when the model emitted no citations. Each `retrieved` entry has `kind`
+(`local` or `web`), `source`, `title`, and `score`:
+
+```json
+{
+  "answer": "Retries use exponential backoff with jitter …",
+  "grounded": true,
+  "sources": [],
+  "retrieved": [
+    { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.082 },
+    { "kind": "local", "source": "docs/RETRIEVE.md", "title": "fail-soft behavior", "score": 0.071 },
+    { "kind": "local", "source": "README.md", "title": "backoff strategy", "score": 0.065 }
+  ],
+  "searches": 2
+}
+```
+
+**Honest limitation:** A model that skips the `NOTFOUND` signal (always answering from general
+knowledge instead) could be labeled grounded-uncited — the retrieved references let you judge
+whether the answer is actually rooted in your corpus. A follow-up will auto-downgrade the
+relevance score if the model's answer doesn't match the retrieved passages.
+
 ## Citations & output
 
 Only passages actually cited (`[n]` appearing in the answer) show up in the `Sources:` list — a

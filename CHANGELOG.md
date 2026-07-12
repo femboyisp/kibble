@@ -5,6 +5,17 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## `ask` always shows its grounding
+
+- **`kirby ask` now surfaces the retrieved passages** when a (weak local) model answers from the
+  corpus but emits no `[n]` citation markers — instead of `0 source(s)`, it prints a
+  `References (retrieved — the model didn't mark citations)` block (top 3 by score) and a
+  state-aware footer (`0 cited · N retrieved · M search`). General-knowledge answers
+  (`--chance` / not-found "try anyway") carry a sharpened `⚠ Not in your corpus …, verify
+  independently.` banner, and the JSON output gains a bounded `retrieved` array. Found by
+  dogfooding (#35), where a correct grounded answer showed zero sources with a 4B local model.
+  Display-layer only — retrieval and the agentic loop are unchanged.
+
 ## Rebalancing converges in one build (inline / Approach B)
 
 - **`[cluster].rebalance` now clusters the curated train in-memory**, caps over-represented
