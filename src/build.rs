@@ -104,7 +104,7 @@ pub struct BuildStats {
     pub dropped_topic_rebalanced: usize,
 }
 
-fn write_split(path: &Path, clean_rows: &[Row], raw_rows: &[Row]) -> std::io::Result<usize> {
+fn write_split(path: &Path, clean_rows: &[Row], clean_sources: &[String], raw_rows: &[Row], raw_sources: &[String]) -> std::io::Result<usize> {
     let mut out = String::new();
     let mut n = 0;
     for row in clean_rows {
@@ -129,6 +129,13 @@ fn write_split(path: &Path, clean_rows: &[Row], raw_rows: &[Row]) -> std::io::Re
         n += 1;
     }
     std::fs::write(path, out)?;
+    // Sidecar provenance manifest: one source per line, in write order (clean then raw).
+    let mut manifest = String::new();
+    for s in clean_sources.iter().chain(raw_sources.iter()) {
+        manifest.push_str(s);
+        manifest.push('\n');
+    }
+    std::fs::write(path.with_extension("sources.jsonl"), manifest)?;
     Ok(n)
 }
 
@@ -159,6 +166,8 @@ pub struct RowWithMeta {
 pub struct SplitRows {
     pub clean: Vec<Row>,
     pub raw: Vec<Row>,
+    pub clean_sources: Vec<String>,
+    pub raw_sources: Vec<String>,
 }
 
 pub struct CuratedSplits {
@@ -249,7 +258,13 @@ pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -
         let slot = if b < 78 { entry.0 += 1; &mut train }
                    else if b < 90 { entry.1 += 1; &mut valid }
                    else { entry.2 += 1; &mut test };
-        if rm.raw { slot.raw.push(rm.row) } else { slot.clean.push(rm.row) }
+        if rm.raw {
+            slot.raw.push(rm.row);
+            slot.raw_sources.push(rm.source);
+        } else {
+            slot.clean.push(rm.row);
+            slot.clean_sources.push(rm.source);
+        }
     }
     let sources = counts.into_iter().map(|(n, (t, v, te))| (n, t, v, te)).collect();
     CuratedSplits { train, valid, test, sources, dropped_duplicates, dropped_filtered, dropped_near_duplicates }
@@ -476,9 +491,9 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
 
     let ds_dir = dataset_dir.clone();
     std::fs::create_dir_all(&ds_dir)?;
-    let n_train = write_split(&ds_dir.join("train.jsonl"), &curated.train.clean, &curated.train.raw)?;
-    let n_valid = write_split(&ds_dir.join("valid.jsonl"), &curated.valid.clean, &curated.valid.raw)?;
-    let n_test = write_split(&ds_dir.join("test.jsonl"), &curated.test.clean, &curated.test.raw)?;
+    let n_train = write_split(&ds_dir.join("train.jsonl"), &curated.train.clean, &curated.train.clean_sources, &curated.train.raw, &curated.train.raw_sources)?;
+    let n_valid = write_split(&ds_dir.join("valid.jsonl"), &curated.valid.clean, &curated.valid.clean_sources, &curated.valid.raw, &curated.valid.raw_sources)?;
+    let n_test = write_split(&ds_dir.join("test.jsonl"), &curated.test.clean, &curated.test.clean_sources, &curated.test.raw, &curated.test.raw_sources)?;
 
     // Mirror to data_root/.
     for name in ["train.jsonl", "valid.jsonl", "test.jsonl"] {
@@ -708,6 +723,31 @@ mod tests {
         let stats_txt = fs::read_to_string(root.join("data/datasets/unsloth/stats.json")).unwrap();
         assert!(stats_txt.contains("\"sources\""));
         assert!(stats_txt.contains("\"ext\""));
+    }
+
+    #[tokio::test]
+    async fn run_build_writes_source_manifest() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_src_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        fs::write(
+            root.join("ext.jsonl"),
+            r#"{"id":"x","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"there and back again over the hill"}]}"#,
+        ).unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n",
+        ).unwrap();
+
+        let stats = run_build(&root).await.unwrap();
+        let manifest = fs::read_to_string(root.join("data/datasets/unsloth/train.sources.jsonl")).unwrap();
+        let lines: Vec<&str> = manifest.lines().collect();
+        assert_eq!(lines.len(), stats.train, "one manifest line per train row");
+        assert!(lines.iter().all(|s| *s == "ext"), "every source is the single configured source");
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
