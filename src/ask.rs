@@ -414,15 +414,26 @@ fn render_attribution(sources: &[Source], retrieved: &[Passage], searches: usize
     s
 }
 
+/// The `Answered` JSON object: answer + grounding + cited sources + a bounded
+/// list of retrieved passages (attribution when the model emitted no citations).
+fn answer_json(answer: &str, grounded: bool, sources: &[Source], retrieved: &[Passage], searches: usize) -> serde_json::Value {
+    let src: Vec<serde_json::Value> = sources.iter().map(|s| serde_json::json!({
+        "n": s.n, "kind": kind_label(s.kind), "source": s.source, "title": s.title, "score": s.score
+    })).collect();
+    let mut top: Vec<&Passage> = retrieved.iter().collect();
+    top.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    let ret: Vec<serde_json::Value> = top.into_iter().take(FALLBACK_REFS).map(|p| serde_json::json!({
+        "kind": kind_label(p.kind), "source": p.source, "title": p.title, "score": p.score
+    })).collect();
+    serde_json::json!({
+        "answer": answer, "grounded": grounded, "sources": src, "retrieved": ret, "searches": searches
+    })
+}
+
 fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize, streamed: bool) {
     if let Outcome::Answered { answer, sources, retrieved, .. } = out {
         if json {
-            let arr: Vec<serde_json::Value> = sources.iter().map(|s| serde_json::json!({
-                "n": s.n, "kind": kind_label(s.kind), "source": s.source, "title": s.title, "score": s.score
-            })).collect();
-            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                "answer": answer, "grounded": grounded, "sources": arr, "searches": searches
-            })).unwrap());
+            println!("{}", serde_json::to_string_pretty(&answer_json(answer, grounded, sources, retrieved, searches)).unwrap());
             return;
         }
         if streamed {
@@ -445,7 +456,7 @@ fn read_line(prompt: &str) -> String {
 
 async fn try_chance<C: Chat>(chat: &C, question: &str, json: bool, streamed: bool) -> io::Result<()> {
     if streamed {
-        eprintln!("⚠ Not in your corpus — general knowledge (may be wrong):");
+        eprintln!("⚠ Not in your corpus — general knowledge, may be out of date. Verify independently.");
         let _ = answer_ungrounded(chat, question).await?;   // streams live to stdout
         println!();                                          // end the streamed line
         return Ok(());
@@ -456,7 +467,7 @@ async fn try_chance<C: Chat>(chat: &C, question: &str, json: bool, streamed: boo
             "answer": a, "grounded": false, "not_found": true, "sources": []
         })).unwrap());
     } else {
-        println!("⚠ Not in your corpus — general knowledge (may be wrong):\n{a}");
+        println!("⚠ Not in your corpus — general knowledge, may be out of date. Verify independently.\n{a}");
     }
     Ok(())
 }
@@ -775,5 +786,19 @@ mod tests {
         assert!(a2.contains("\"centering\""), "got: {a2}");
         assert!(a2.contains("0 cited · 2 retrieved"), "got: {a2}");
         assert!(!a2.contains("Sources:"));
+    }
+
+    #[test]
+    fn answer_json_includes_retrieved() {
+        let passages = vec![
+            Passage { n: 1, kind: SourceKind::Corpus, source: "s".into(), title: "t".into(), text: "x".into(), score: 0.9 },
+        ];
+        let v = answer_json("hi", true, &[], &passages, 1);
+        assert_eq!(v["grounded"], true);
+        assert_eq!(v["sources"].as_array().unwrap().len(), 0);
+        let ret = v["retrieved"].as_array().unwrap();
+        assert_eq!(ret.len(), 1);
+        assert_eq!(ret[0]["title"], "t");
+        assert_eq!(ret[0]["kind"], "local");
     }
 }
