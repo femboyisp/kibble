@@ -40,7 +40,7 @@ out = "data/tune"         # output directory (default)
 name = "phase0"
 sources = ["readme", "github-ml"]
 max_steps = 100
-resume_from = null
+# resume_from omitted → train this phase from the base model
 
 [[tune.phase]]
 name = "phase1"
@@ -67,7 +67,7 @@ resume_from = "phase1"
   - `name` — phase identifier (e.g., `phase0`, `phase1`)
   - `sources` — list of source names to include in this phase (empty list = skip phase)
   - `max_steps` — maximum training steps for this phase (passed to the trainer)
-  - `resume_from` — optional phase name to resume adapter weights from (null = train from scratch)
+  - `resume_from` — optional phase name to resume adapter weights from; **omit the key** to train this phase from the base model (TOML has no `null` literal — leave `resume_from` out rather than setting it to `null`)
 
 ## Output layout
 
@@ -83,7 +83,7 @@ data/tune/
     phase2/
       train.jsonl          # rows from sources ["github-ml"]
     phase0-smoke/
-      train.jsonl          # first smoke_rows (20) of phase0's rows
+      train.jsonl          # first smoke_rows (20) of the FIRST non-empty phase (dir always named phase0-smoke)
   config.yaml              # trainer config: JSON-formatted (valid YAML)
 ```
 
@@ -126,10 +126,11 @@ Tune performs several validation checks and handles errors gracefully:
 - **Missing `train.jsonl`:** error message suggests running `kirby build` first
 - **Missing `train.sources.jsonl`:** error message suggests running `kirby build` first
 - **Row/source count mismatch:** error message suggests re-running `kirby build`
-- **Empty phase** (no rows from its sources): skipped with a warning to stderr (`kirby: tune — source '<src>' has no rows in the dataset`)
-- **No matching sources:** error if all phases are empty (no rows matched any source)
+- **Unknown source:** any source name referenced by a `[[tune.phase]]` that never appears in `train.sources.jsonl` prints a warning to stderr (`kirby: tune — source '<src>' has no rows in the dataset`). This fires per missing source name, independent of whether its phase ends up empty.
+- **Empty phase** (none of its sources contribute rows): skipped — no `sprint/<phase>/train.jsonl` is written for it, and it is omitted from `config.yaml`.
+- **No matching sources:** error if *every* phase is empty (no rows matched any source).
 
-Tune **always succeeds or always fails** — partial writes are not permitted. If any check fails, the operation exits with an error; if all checks pass, the sprint curriculum is written atomically.
+All validation checks (missing `[tune]`, missing files, count mismatch, no-match) run **before** any files are written, so those failure modes leave nothing on disk. The writes themselves are a plain sequence of `create_dir_all`/`write` calls (not transactional): an I/O error midway (e.g. disk full) can leave earlier phase directories already written before the command errors out.
 
 ## Follow-ups
 

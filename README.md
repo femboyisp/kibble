@@ -56,7 +56,7 @@ kirby soul build            # compile soul.toml → serving artifacts (chat temp
 kirby mcp                   # stdio MCP server — expose build/eval/bench/soul/caps as tools for an agent/harness
 ```
 
-The full loop: **fetch/ingest → build → pack → train (Kaggle/Unsloth) → eval.**
+The full loop: **fetch/ingest → build → tune → pack → train (Kaggle/Unsloth) → eval.**
 
 ### Copy abilities
 
