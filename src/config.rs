@@ -494,6 +494,35 @@ impl Default for WebConfig {
     }
 }
 
+fn d_tune_r() -> usize { 16 }
+fn d_tune_alpha() -> usize { 16 }
+fn d_tune_dropout() -> f64 { 0.05 }
+fn d_tune_seq() -> usize { 4096 }
+fn d_tune_lr() -> f64 { 2.0e-4 }
+fn d_tune_smoke() -> usize { 20 }
+fn d_tune_out() -> String { "data/tune".into() }
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct TunePhase {
+    pub name: String,
+    #[serde(default)] pub sources: Vec<String>,
+    #[serde(default)] pub max_steps: usize,
+    #[serde(default)] pub resume_from: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct TuneConfig {
+    #[serde(default)] pub model: String,
+    #[serde(default = "d_tune_r")] pub r: usize,
+    #[serde(default = "d_tune_alpha")] pub lora_alpha: usize,
+    #[serde(default = "d_tune_dropout")] pub lora_dropout: f64,
+    #[serde(default = "d_tune_seq")] pub max_seq_length: usize,
+    #[serde(default = "d_tune_lr")] pub learning_rate: f64,
+    #[serde(default = "d_tune_smoke")] pub smoke_rows: usize,
+    #[serde(default = "d_tune_out")] pub out: String,
+    #[serde(default)] pub phase: Vec<TunePhase>,
+}
+
 fn d_cluster_k() -> usize { 12 }
 fn d_cluster_out() -> String { "data/clusters.json".into() }
 fn d_rebalance_share() -> f64 { 0.35 }
@@ -525,6 +554,8 @@ pub struct KirbyConfig {
     pub pack: Option<PackConfig>,
     #[serde(default)]
     pub eval: Option<EvalConfig>,
+    #[serde(default)]
+    pub tune: Option<TuneConfig>,
     #[serde(default)]
     pub fetch: FetchConfig,
     #[serde(default)]
@@ -965,5 +996,24 @@ threshold = 0.7
         assert!(!ClusterConfig::default().llm_labels);
         let cfg: KirbyConfig = toml::from_str("[cluster]\nllm_labels = true\n").unwrap();
         assert!(cfg.cluster.llm_labels);
+    }
+
+    #[test]
+    fn tune_config_parses() {
+        let cfg: KirbyConfig = toml::from_str(concat!(
+            "[tune]\nmodel = \"m\"\nsmoke_rows = 5\nout = \"data/tune\"\n",
+            "[[tune.phase]]\nname = \"p1\"\nsources = [\"a\",\"b\"]\nmax_steps = 300\n",
+            "[[tune.phase]]\nname = \"p2\"\nsources = [\"c\"]\nmax_steps = 400\nresume_from = \"p1\"\n",
+        )).unwrap();
+        let t = cfg.tune.unwrap();
+        assert_eq!(t.model, "m");
+        assert_eq!(t.smoke_rows, 5);
+        assert_eq!(t.phase.len(), 2);
+        assert_eq!(t.phase[0].name, "p1");
+        assert_eq!(t.phase[0].sources, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(t.phase[1].resume_from.as_deref(), Some("p1"));
+        // defaults
+        assert_eq!(t.r, 16);
+        assert_eq!(t.max_seq_length, 4096);
     }
 }

@@ -36,6 +36,7 @@ mod index;
 mod rebalance;
 mod retrieve;
 mod ask;
+mod tune;
 
 #[derive(Parser)]
 #[command(
@@ -176,6 +177,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Generate the training sprint curriculum + config.yaml from the built dataset ([tune] in kirby.toml).
+    Tune,
 }
 
 #[derive(Subcommand)]
@@ -396,6 +399,9 @@ async fn main() {
                     println!("\n{} topics over {} rows -> clusters.json", r.k, r.sizes.iter().sum::<usize>());
                 }
             }
+        }
+        Command::Tune => {
+            tune::run_tune(std::path::Path::new(".")).expect("tune");
         }
     }
 }
