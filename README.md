@@ -42,6 +42,7 @@ kirby fetch <url> [--name]  # download/resolve a URL into data/ingest/<slug>/ (s
 kirby crawl <url>           # BFS-crawl a site (same-host, robots-safe) → markdown in the ingest tree
 kirby extract <path|dir>    # turn artifacts → text (OCR / transcription / PDF / video / office) into data/extracted/
 kirby build                 # raw docs + configured sources → train/valid/test JSONL + catalog + stats
+kirby tune                  # group the built dataset into phased curriculum + config.yaml (reads [tune])
 kirby pack                  # package the build output into a Kaggle dataset bundle (reads [pack])
 kirby eval [--strict]       # grade dataset quality (SFT readiness, dedup, leakage, balance); gate CI
 kirby index [path]          # build the retrieval index (chunks + embeddings + BM25)
@@ -68,6 +69,7 @@ Every command is one of Kirby's abilities — point him at something and he gain
 | `extract` | ⭐ **Copy** | gains the artifact's power — OCR / transcription / PDF / video / office → text |
 | `clean` | 🌬️ **Star Spit** | spits out the junk (mentions, URLs, hashtags, zero-width) |
 | `build` | 🍳 **Cook** | tosses everything in the pot → a chat-format dataset (**dedups + leakage-safe split**) |
+| `tune` | 🎓 **Specialize** | groups the dataset into phased curriculum by source + trainer config (**sprint/** layout) |
 | `pack` | 🎁 **Mix** | bundles the meal for Kaggle/Unsloth training |
 | `eval` | 🌟 **Star Rod** | grades dataset quality (readiness, dedup, leakage, balance, diversity) + gates CI |
 | `caps` | ✨ **Copy Ability** | inhale a repo's **skills** and keep them in your registry |

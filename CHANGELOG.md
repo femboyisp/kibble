@@ -5,6 +5,15 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## `kirby tune` — generate the training curriculum from the build
+
+- **`kirby tune`** turns the built dataset into the Unsloth trainer's phased **sprint curriculum**
+  (`sprint/<phase>/train.jsonl`) + `config.yaml`, mapping each `[[tune.phase]]` to a set of sources.
+  `build` now emits a per-row provenance sidecar (`<split>.sources.jsonl`; `train.jsonl` stays
+  messages-only), which `tune` reads to split rows by source. `config.yaml` is written as JSON
+  (valid YAML for the trainer's `yaml.safe_load`). Closes the `build → tune → pack → train` loop;
+  training orchestration + adapter-back/eval are deferred follow-ups. No new dependency. `docs/TUNE.md`.
+
 ## LLM-named cluster labels — `[cluster].llm_labels`
 
 - **`[cluster].llm_labels = true`** (opt-in) names each topic via the `[ask]` LLM from its
