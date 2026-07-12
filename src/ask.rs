@@ -370,6 +370,50 @@ fn kind_label(kind: SourceKind) -> &'static str {
     }
 }
 
+/// How many retrieved passages to show as fallback references when the model
+/// emitted no citations.
+const FALLBACK_REFS: usize = 3;
+
+/// The attribution tail printed after an answer body: a `Sources:` block when the
+/// model cited passages, otherwise a `References (retrieved …)` block from the
+/// retrieved passages (the model didn't mark citations), an optional full
+/// `Retrieved:` dump (`--show-context`), and a state-aware footer.
+fn render_attribution(sources: &[Source], retrieved: &[Passage], searches: usize, show_context: bool) -> String {
+    let mut s = String::new();
+    if !sources.is_empty() {
+        s.push_str("Sources:\n");
+        for src in sources {
+            match src.kind {
+                SourceKind::Corpus => s.push_str(&format!("  [{}] [local] {}  \"{}\"  ({:.3})\n", src.n, src.source, src.title, src.score)),
+                SourceKind::Web => s.push_str(&format!("  [{}] [web] {}  \"{}\"\n", src.n, src.source, src.title)),
+            }
+        }
+    } else if !retrieved.is_empty() {
+        s.push_str("References (retrieved — the model didn't mark citations):\n");
+        let mut top: Vec<&Passage> = retrieved.iter().collect();
+        top.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        for p in top.into_iter().take(FALLBACK_REFS) {
+            match p.kind {
+                SourceKind::Corpus => s.push_str(&format!("  [local] {}  \"{}\"  ({:.3})\n", p.source, p.title, p.score)),
+                SourceKind::Web => s.push_str(&format!("  [web] {}  \"{}\"\n", p.source, p.title)),
+            }
+        }
+    }
+    if show_context {
+        s.push_str("\nRetrieved:\n");
+        for p in retrieved {
+            let snip: String = p.text.chars().take(100).collect();
+            s.push_str(&format!("  [{}] [{}] {} — {}\n", p.n, kind_label(p.kind), p.source, snip.replace('\n', " ")));
+        }
+    }
+    if !sources.is_empty() {
+        s.push_str(&format!("\n({} cited · {searches} search(es))\n", sources.len()));
+    } else {
+        s.push_str(&format!("\n(0 cited · {} retrieved · {searches} search(es))\n", retrieved.len()));
+    }
+    s
+}
+
 fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize, streamed: bool) {
     if let Outcome::Answered { answer, sources, retrieved, .. } = out {
         if json {
@@ -387,23 +431,7 @@ fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, s
         } else {
             println!("{answer}\n");
         }
-        if !sources.is_empty() {
-            println!("Sources:");
-            for s in sources {
-                match s.kind {
-                    SourceKind::Corpus => println!("  [{}] [local] {}  \"{}\"  ({:.3})", s.n, s.source, s.title, s.score),
-                    SourceKind::Web => println!("  [{}] [web] {}  \"{}\"", s.n, s.source, s.title),
-                }
-            }
-        }
-        if show_context {
-            println!("\nRetrieved:");
-            for p in retrieved {
-                let snip: String = p.text.chars().take(100).collect();
-                println!("  [{}] [{}] {} — {}", p.n, kind_label(p.kind), p.source, snip.replace('\n', " "));
-            }
-        }
-        println!("\n({} source(s) · {searches} search(es))", sources.len());
+        print!("{}", render_attribution(sources, retrieved, searches, show_context));
     }
 }
 
@@ -727,5 +755,25 @@ mod tests {
             _ => panic!("expected Answered"),
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn attribution_cited_vs_retrieved_fallback() {
+        let src = vec![Source { n: 1, kind: SourceKind::Corpus, source: "modern-css".into(), title: "centering".into(), score: 0.82 }];
+        let passages = vec![
+            Passage { n: 1, kind: SourceKind::Corpus, source: "modern-css".into(), title: "centering".into(), text: "grid place-items".into(), score: 0.82 },
+            Passage { n: 2, kind: SourceKind::Corpus, source: "modern-css".into(), title: "units".into(), text: "rem em".into(), score: 0.79 },
+        ];
+        // state 1: cited → Sources block, "cited" footer, no references block
+        let a1 = render_attribution(&src, &passages, 1, false);
+        assert!(a1.contains("Sources:"), "got: {a1}");
+        assert!(a1.contains("1 cited"), "got: {a1}");
+        assert!(!a1.contains("References (retrieved"));
+        // state 2: no citations → references from retrieved + "0 cited · 2 retrieved"
+        let a2 = render_attribution(&[], &passages, 2, false);
+        assert!(a2.contains("References (retrieved"), "got: {a2}");
+        assert!(a2.contains("\"centering\""), "got: {a2}");
+        assert!(a2.contains("0 cited · 2 retrieved"), "got: {a2}");
+        assert!(!a2.contains("Sources:"));
     }
 }
