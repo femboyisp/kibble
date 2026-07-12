@@ -270,6 +270,21 @@ pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -
     CuratedSplits { train, valid, test, sources, dropped_duplicates, dropped_filtered, dropped_near_duplicates }
 }
 
+/// Remove the given combined-index drops from a train split, keeping rows and their
+/// source manifest entries in lockstep. Indices `< n_clean` address `clean`; indices
+/// `>= n_clean` address `raw` at `idx - n_clean` (matching `write_split`'s clean-then-raw order).
+fn apply_train_drops(train: &mut SplitRows, drops: &[usize], n_clean: usize) {
+    let drop_set: std::collections::HashSet<usize> = drops.iter().copied().collect();
+    let mut i = 0usize;
+    train.clean.retain(|_| { let keep = !drop_set.contains(&i); i += 1; keep });
+    let mut ci = 0usize;
+    train.clean_sources.retain(|_| { let keep = !drop_set.contains(&ci); ci += 1; keep });
+    let mut j = n_clean;
+    train.raw.retain(|_| { let keep = !drop_set.contains(&j); j += 1; keep });
+    let mut cj = n_clean;
+    train.raw_sources.retain(|_| { let keep = !drop_set.contains(&cj); cj += 1; keep });
+}
+
 /// Embed `texts` and return indices to drop as semantic near-duplicates
 /// (keeps the longest text per cluster).
 pub async fn semantic_dedup_drop<E: crate::embed::Embedder>(
@@ -476,12 +491,8 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         train_answers.extend(curated.train.raw.iter().map(|r| last_content(r, "assistant").to_string()));
         match crate::rebalance::rebalance_inline(repo_root, &train_answers).await {
             Ok(Some(outcome)) => {
-                let drop_set: std::collections::HashSet<usize> = outcome.drops.iter().copied().collect();
                 dropped_topic_rebalanced = outcome.drops.len();
-                let mut i = 0usize;
-                curated.train.clean.retain(|_| { let keep = !drop_set.contains(&i); i += 1; keep });
-                let mut j = n_clean;
-                curated.train.raw.retain(|_| { let keep = !drop_set.contains(&j); j += 1; keep });
+                apply_train_drops(&mut curated.train, &outcome.drops, n_clean);
                 inline_clusters = Some(outcome.clusters);
             }
             Ok(None) => {}
@@ -1215,5 +1226,22 @@ name = \"repo\"
         assert!(stats.dropped_duplicates >= 1, "identical docs should dedup");
         let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
         assert!(s.get("dropped_duplicates").is_some());
+    }
+
+    #[test]
+    fn apply_train_drops_drops_rows_and_sources_in_lockstep() {
+        fn row(c: &str) -> Row { Row { messages: vec![Msg { role: "user".into(), content: c.into() }] } }
+        let mut t = SplitRows {
+            clean: vec![row("c0"), row("c1"), row("c2")],
+            clean_sources: vec!["a".into(), "b".into(), "c".into()],
+            raw: vec![row("r0"), row("r1")],
+            raw_sources: vec!["d".into(), "e".into()],
+        };
+        // combined indices: clean 0,1,2 ; raw 3(=raw[0]),4(=raw[1]). Drop clean idx1 + raw idx4.
+        apply_train_drops(&mut t, &[1, 4], 3);
+        assert_eq!(t.clean_sources, vec!["a".to_string(), "c".to_string()]);
+        assert_eq!(t.clean.len(), 2);
+        assert_eq!(t.raw_sources, vec!["d".to_string()]);
+        assert_eq!(t.raw.len(), 1);
     }
 }
