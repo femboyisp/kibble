@@ -5,6 +5,16 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## LLM-named cluster labels — `[cluster].llm_labels`
+
+- **`[cluster].llm_labels = true`** (opt-in) names each topic via the `[ask]` LLM from its
+  distinctive terms + a sample (`0-old-css` → `Old vs modern CSS`), replacing the term-based
+  labels in `clusters.json`, the `kirby cluster` report, and eval's topic breakdown. Applies
+  everywhere `clusters.json` is written (command, build auto-cluster, rebalance). One LLM call
+  per run; **fail-soft** — any problem keeps the distinctive-term labels. Default off (zero LLM
+  calls). Centroids/sizes/assignment stay deterministic; only label text varies when on.
+  Reuses the `[ask]` endpoint; no new dependency (#26).
+
 ## `ask` always shows its grounding
 
 - **`kirby ask` now surfaces the retrieved passages** when a (weak local) model answers from the
