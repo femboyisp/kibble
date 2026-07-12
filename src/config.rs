@@ -505,7 +505,6 @@ pub struct ClusterConfig {
     #[serde(default = "d_cluster_out")] pub out: String,
     #[serde(default)] pub rebalance: bool,
     #[serde(default = "d_rebalance_share")] pub max_topic_share: f64,
-    #[allow(dead_code)]
     #[serde(default)] pub llm_labels: bool,
 }
 impl Default for ClusterConfig {

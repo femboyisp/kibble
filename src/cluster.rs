@@ -154,7 +154,6 @@ pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<S
 
 /// Build the LLM prompt that names all topics at once from their distinctive
 /// terms + a sample. Requests a JSON array of names in topic order.
-#[allow(dead_code)]
 fn build_label_prompt(labels: &[String], samples: &[String]) -> String {
     let mut p = String::from(
         "Name each dataset topic below with a short, human-readable title (2-4 words, Title Case). \
@@ -171,7 +170,6 @@ fn build_label_prompt(labels: &[String], samples: &[String]) -> String {
 /// Parse the LLM's reply into exactly `k` non-empty topic names (≤48 chars each).
 /// Extracts the `[...]` array (tolerating code fences / surrounding prose). `None`
 /// if the array is absent/unparseable, the count differs, or any name is empty.
-#[allow(dead_code)]
 fn parse_labels(response: &str, k: usize) -> Option<Vec<String>> {
     let start = response.find('[')?;
     let end = response.rfind(']')?;
@@ -187,6 +185,33 @@ fn parse_labels(response: &str, k: usize) -> Option<Vec<String>> {
         return None;
     }
     Some(cleaned)
+}
+
+/// Opt-in post-pass: replace `result.labels` with LLM-generated topic names via the
+/// `[ask]` endpoint. No-op unless `[cluster].llm_labels` and `[ask].base_url` are set.
+/// Fail-soft: any failure keeps the existing (term-based) labels; never errors.
+pub async fn apply_llm_labels(cfg: &crate::config::KirbyConfig, result: &mut ClusterResult) {
+    if !cfg.cluster.llm_labels || cfg.ask.base_url.is_empty() || result.labels.is_empty() {
+        return;
+    }
+    let prompt = build_label_prompt(&result.labels, &result.samples);
+    let messages = vec![
+        serde_json::json!({"role": "system", "content": "You name dataset topics concisely."}),
+        serde_json::json!({"role": "user", "content": prompt}),
+    ];
+    let client = match crate::net::build_client(cfg.network.proxy.as_deref()) {
+        Ok(c) => c,
+        Err(e) => { eprintln!("kirby: LLM labels skipped ({e}) — keeping term labels"); return; }
+    };
+    let key = crate::llm::env_key(&["ASK_API_KEY", "OPENAI_API_KEY"]);
+    match crate::llm::chat_turn(&client, &cfg.ask.base_url, &cfg.ask.model, &key, &messages, None, 0.0, cfg.ask.max_tokens).await {
+        Ok((Some(content), ..)) => match parse_labels(&content, result.labels.len()) {
+            Some(names) => result.labels = names,
+            None => eprintln!("kirby: LLM labels skipped (unparseable response) — keeping term labels"),
+        },
+        Ok((None, ..)) => {}
+        Err(e) => eprintln!("kirby: LLM labels skipped ({e}) — keeping term labels"),
+    }
 }
 
 /// The clustering artifact written to `clusters.json`.
@@ -308,7 +333,8 @@ pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io
         }
     };
 
-    let result = cluster_from(&answers, &vecs, k, &embed.model);
+    let mut result = cluster_from(&answers, &vecs, k, &embed.model);
+    apply_llm_labels(&cfg, &mut result).await;
     write_clusters(repo_root, &cfg.cluster.out, &result)?;
     Ok(Some(result))
 }
@@ -494,5 +520,35 @@ mod tests {
         let long = "x".repeat(80);
         let r = parse_labels(&format!("[\"{long}\"]"), 1).unwrap();
         assert_eq!(r[0].chars().count(), 48, "over-long name capped to 48");
+    }
+
+    #[tokio::test]
+    async fn apply_llm_labels_failsoft_noop() {
+        let dir = std::env::temp_dir().join(format!("kirby_llml_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mk = || ClusterResult {
+            k: 2, model: "m".into(),
+            centroids: vec![vec![1.0], vec![0.0]],
+            labels: vec!["term-a".into(), "term-b".into()],
+            sizes: vec![1, 1], samples: vec!["x".into(), "y".into()],
+        };
+        let term = vec!["term-a".to_string(), "term-b".to_string()];
+
+        // flag off (default) → labels unchanged
+        std::fs::write(dir.join("kirby.toml"), "").unwrap();
+        let cfg = crate::config::load_config(&dir.join("kirby.toml"));
+        let mut r = mk();
+        apply_llm_labels(&cfg, &mut r).await;
+        assert_eq!(r.labels, term);
+
+        // flag on but empty [ask].base_url → unchanged (returns before any network)
+        std::fs::write(dir.join("kirby.toml"), "[cluster]\nllm_labels=true\n[ask]\nbase_url=\"\"\n").unwrap();
+        let cfg = crate::config::load_config(&dir.join("kirby.toml"));
+        let mut r = mk();
+        apply_llm_labels(&cfg, &mut r).await;
+        assert_eq!(r.labels, term);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
