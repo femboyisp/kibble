@@ -503,7 +503,6 @@ fn d_tune_smoke() -> usize { 20 }
 fn d_tune_out() -> String { "data/tune".into() }
 
 #[derive(Debug, Deserialize, Clone)]
-#[allow(dead_code)]
 pub struct TunePhase {
     pub name: String,
     #[serde(default)] pub sources: Vec<String>,
@@ -512,7 +511,6 @@ pub struct TunePhase {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-#[allow(dead_code)]
 pub struct TuneConfig {
     #[serde(default)] pub model: String,
     #[serde(default = "d_tune_r")] pub r: usize,
@@ -557,7 +555,6 @@ pub struct KirbyConfig {
     #[serde(default)]
     pub eval: Option<EvalConfig>,
     #[serde(default)]
-    #[allow(dead_code)]
     pub tune: Option<TuneConfig>,
     #[serde(default)]
     pub fetch: FetchConfig,
