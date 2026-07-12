@@ -84,8 +84,8 @@ at a maximum, with up to ±20% random jitter added to avoid thundering-herd retr
 across concurrent callers [1][2].
 
 Sources:
-  [1] src/net.rs  "retry backoff implementation"  (0.041)
-  [2] docs/RETRIEVE.md  "fail-soft behavior"  (0.028)
+  [1] [local] src/net.rs  "retry backoff implementation"  (0.041)
+  [2] [local] docs/RETRIEVE.md  "fail-soft behavior"  (0.028)
 
 (2 cited · 2 search(es))
 ```
@@ -150,10 +150,10 @@ relevance score if the model's answer doesn't match the retrieved passages.
 
 ## Citations & output
 
-Only passages actually cited (`[n]` appearing in the answer) show up in the `Sources:` list — a
-model can retrieve ten passages and cite three; the other seven were context, not evidence.
+This section covers the `--show-context` and `--json` shapes; see **Grounding & sources** above
+for the three grounding states (cited / retrieved-fallback / ungrounded) and their footers.
 
-**Human output** (default):
+**Human output** (default) — a cited answer (state 1):
 
 ```
 $ kirby ask "how does the retry backoff work"
@@ -162,30 +162,35 @@ at a maximum, with up to ±20% random jitter added to avoid thundering-herd retr
 across concurrent callers [1][2].
 
 Sources:
-  [1] src/net.rs  "retry backoff implementation"  (0.041)
-  [2] docs/RETRIEVE.md  "fail-soft behavior"  (0.028)
+  [1] [local] src/net.rs  "retry backoff implementation"  (0.041)
+  [2] [local] docs/RETRIEVE.md  "fail-soft behavior"  (0.028)
 
-(2 source(s) · 2 search(es))
+(2 cited · 2 search(es))
 ```
 
 `--show-context` additionally lists every retrieved passage (cited or not):
 
 ```
 Retrieved:
-  [1] src/net.rs — fn backoff(attempt: u32) -> Duration { let base = ...
-  [2] docs/RETRIEVE.md — Fail-soft / lexical-only behavior kirby search never re...
-  [3] docs/BENCH.md — retry/backoff is also used by the research method's fetc...
+  [1] [local] src/net.rs — fn backoff(attempt: u32) -> Duration { let base = ...
+  [2] [local] docs/RETRIEVE.md — Fail-soft / lexical-only behavior kirby search never re...
+  [3] [local] docs/BENCH.md — retry/backoff is also used by the research method's fetc...
 ```
 
-**`--json`** — a stable machine-readable shape:
+**`--json`** — a stable machine-readable shape (`retrieved` holds the top few passages that fed
+the answer, so consumers get attribution even when the model emitted no `[n]` markers):
 
 ```json
 {
   "answer": "Retries use exponential backoff with jitter ... [1][2].",
   "grounded": true,
   "sources": [
-    { "n": 1, "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
-    { "n": 2, "source": "docs/RETRIEVE.md", "title": "fail-soft behavior", "score": 0.028 }
+    { "n": 1, "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
+    { "n": 2, "kind": "local", "source": "docs/RETRIEVE.md", "title": "fail-soft behavior", "score": 0.028 }
+  ],
+  "retrieved": [
+    { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 },
+    { "kind": "local", "source": "docs/RETRIEVE.md", "title": "fail-soft behavior", "score": 0.028 }
   ],
   "searches": 2
 }
