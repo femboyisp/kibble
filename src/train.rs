@@ -10,9 +10,6 @@ const DEFAULT_TUNE_OUT: &str = "data/tune";
 
 /// Resolve the [train] command into a concrete argv + working directory.
 /// Pure except for existence checks on the tune package. No process is spawned.
-/// Not yet wired into the CLI dispatch (that's the `kirby train` command task);
-/// exercised directly by the unit tests below until then.
-#[allow(dead_code)]
 pub fn resolve_train(cfg: &KirbyConfig, repo_root: &Path, extra: &[String]) -> io::Result<(Vec<String>, PathBuf)> {
     let train = cfg.train.clone().unwrap_or_default();
     if train.command.is_empty() {
@@ -50,6 +47,27 @@ pub fn resolve_train(cfg: &KirbyConfig, repo_root: &Path, extra: &[String]) -> i
     }
     let cwd = train.cwd.as_ref().map(|c| repo_root.join(c)).unwrap_or_else(|| out_dir.clone());
     Ok((argv, cwd))
+}
+
+/// Load config, resolve the command, and either print it (`--dry-run`) or spawn it
+/// (inheriting stdio so output streams live) and propagate its exit code.
+pub fn run_train(repo_root: &Path, dry_run: bool, extra: &[String]) -> io::Result<()> {
+    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let (argv, cwd) = resolve_train(&cfg, repo_root, extra)?;
+    if dry_run {
+        println!("would run: {}", argv.join(" "));
+        println!("  cwd: {}", cwd.display());
+        return Ok(());
+    }
+    let status = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(&cwd)
+        .status()
+        .map_err(|e| io::Error::new(e.kind(), format!("failed to spawn '{}': {e}", argv[0])))?;
+    if !status.success() {
+        return Err(io::Error::other(format!("training command exited with status {status}")));
+    }
+    Ok(())
 }
 
 /// True if at least one `sprint/<phase>/train.jsonl` exists under the tune out dir.
@@ -146,6 +164,29 @@ mod tests {
         let cfg = crate::config::load_config(&root.join("kirby.toml"));
         let e = resolve_train(&cfg, &root, &[]).unwrap_err().to_string();
         assert!(e.contains("kirby tune"), "points at kirby tune: {e}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn run_train_spawns_and_succeeds() {
+        let root = scaffold("[train]\ncommand = [\"sh\", \"-c\", \"exit 0\"]\n# ok\n", true);
+        assert!(run_train(&root, false, &[]).is_ok());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn run_train_propagates_nonzero() {
+        let root = scaffold("[train]\ncommand = [\"sh\", \"-c\", \"exit 3\"]\n# nonzero exit\n", true);
+        let e = run_train(&root, false, &[]).unwrap_err().to_string();
+        assert!(e.contains("status"), "reports the nonzero status: {e}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn dry_run_does_not_spawn() {
+        // A command that WOULD fail if spawned; --dry-run must return Ok without running it.
+        let root = scaffold("[train]\ncommand = [\"sh\", \"-c\", \"exit 1\"]\n# dry run\n", true);
+        assert!(run_train(&root, true, &[]).is_ok());
         fs::remove_dir_all(&root).ok();
     }
 }

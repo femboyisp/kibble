@@ -183,6 +183,15 @@ enum Command {
     },
     /// Generate the training sprint curriculum + config.yaml from the built dataset ([tune] in kirby.toml).
     Tune,
+    /// Run the configured [train].command against the tune package (see docs/TRAIN.md).
+    Train {
+        /// Print the resolved command and working directory without running it.
+        #[arg(long)]
+        dry_run: bool,
+        /// Extra args appended to the command (after `--`); placeholders are substituted.
+        #[arg(last = true)]
+        extra: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -406,6 +415,12 @@ async fn main() {
         }
         Command::Tune => {
             tune::run_tune(std::path::Path::new(".")).expect("tune");
+        }
+        Command::Train { dry_run, extra } => {
+            if let Err(e) = train::run_train(std::path::Path::new("."), dry_run, &extra) {
+                eprintln!("kirby: {e}");
+                std::process::exit(1);
+            }
         }
     }
 }
