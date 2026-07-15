@@ -168,6 +168,8 @@ pub struct SplitRows {
     pub raw: Vec<Row>,
     pub clean_sources: Vec<String>,
     pub raw_sources: Vec<String>,
+    pub clean_doc_ids: Vec<String>,
+    pub raw_doc_ids: Vec<String>,
 }
 
 pub struct CuratedSplits {
@@ -258,12 +260,15 @@ pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -
         let slot = if b < 78 { entry.0 += 1; &mut train }
                    else if b < 90 { entry.1 += 1; &mut valid }
                    else { entry.2 += 1; &mut test };
+        let doc_id = rm.doc_id.clone();
         if rm.raw {
             slot.raw.push(rm.row);
             slot.raw_sources.push(rm.source);
+            slot.raw_doc_ids.push(doc_id);
         } else {
             slot.clean.push(rm.row);
             slot.clean_sources.push(rm.source);
+            slot.clean_doc_ids.push(doc_id);
         }
     }
     let sources = counts.into_iter().map(|(n, (t, v, te))| (n, t, v, te)).collect();
@@ -283,6 +288,10 @@ fn apply_train_drops(train: &mut SplitRows, drops: &[usize], n_clean: usize) {
     train.raw.retain(|_| { let keep = !drop_set.contains(&j); j += 1; keep });
     let mut cj = n_clean;
     train.raw_sources.retain(|_| { let keep = !drop_set.contains(&cj); cj += 1; keep });
+    let mut di = 0usize;
+    train.clean_doc_ids.retain(|_| { let keep = !drop_set.contains(&di); di += 1; keep });
+    let mut dj = n_clean;
+    train.raw_doc_ids.retain(|_| { let keep = !drop_set.contains(&dj); dj += 1; keep });
 }
 
 /// Embed `texts` and return indices to drop as semantic near-duplicates
@@ -1332,8 +1341,10 @@ name = \"repo\"
         let mut t = SplitRows {
             clean: vec![row("c0"), row("c1"), row("c2")],
             clean_sources: vec!["a".into(), "b".into(), "c".into()],
+            clean_doc_ids: vec!["d0".into(), "d1".into(), "d2".into()],
             raw: vec![row("r0"), row("r1")],
             raw_sources: vec!["d".into(), "e".into()],
+            raw_doc_ids: vec!["d3".into(), "d4".into()],
         };
         // combined indices: clean 0,1,2 ; raw 3(=raw[0]),4(=raw[1]). Drop clean idx1 + raw idx4.
         apply_train_drops(&mut t, &[1, 4], 3);
@@ -1341,6 +1352,8 @@ name = \"repo\"
         assert_eq!(t.clean.len(), 2);
         assert_eq!(t.raw_sources, vec!["d".to_string()]);
         assert_eq!(t.raw.len(), 1);
+        assert_eq!(t.clean_doc_ids, vec!["d0".to_string(), "d2".to_string()]);
+        assert_eq!(t.raw_doc_ids, vec!["d3".to_string()]);
     }
 
     #[test]
