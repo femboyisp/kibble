@@ -6,7 +6,7 @@
 
 `kirby train` executes the `[train].command` (an argv list, not a shell string) against the sprint curriculum produced by `kirby tune`. It:
 
-1. **Validates the tune package** — checks that `<tune_out>/config.yaml` exists and at least one `<tune_out>/sprint/<phase>/train.jsonl` is present (same check as `kirby tune`'s package exists)
+1. **Validates the tune package** — checks that `<tune_out>/config.yaml` exists and at least one `<tune_out>/sprint/<phase>/train.jsonl` is present (i.e. that `kirby tune` has been run)
 2. **Resolves placeholders** — substitutes `{config}`, `{out_dir}`, `{sprint_dir}`, `{model}` in all command arguments (absolute paths; unknown tokens error)
 3. **Appends extra args** — if you pass `-- <args>`, they are appended and substituted just like the command args
 4. **Spawns the command** — runs it with `cwd` defaulting to `[tune].out`, inheriting stdio so output streams live
@@ -141,7 +141,7 @@ This documents the remote/manual end-to-end process (no code — all by hand for
 
 1. **Download the adapter** — Copy the trained adapter weights back to your repo (e.g. into `data/adapters/phase0/`)
 2. **Merge and serve** — Use your framework's merge utility to combine the base model + adapter for serving (e.g. Unsloth's `merge_and_unload()`)
-3. **Benchmark the tuned model** — Run `kirby bench` with a served endpoint (vLLM, MLX, or Unsloth inference) pointing to your merged model to score quality + speed
+3. **Benchmark the tuned model** — Run `kirby bench` (the `research` method for grounded, tool-using evaluation) with a served endpoint (vLLM, MLX, or Unsloth inference) pointing to your merged model to score quality + speed
 4. **Confirm improvement** — Use `kirby ask` to ask questions against the indexed corpus and verify the tuned model answers better than the base
 
 ## Validation and fail-soft
@@ -149,8 +149,7 @@ This documents the remote/manual end-to-end process (no code — all by hand for
 `kirby train` validates before spawning:
 
 - **No `[train].command`** — error with examples for unsloth and MLX
-- **Missing `config.yaml`** — error message points to `kirby tune`
-- **No sprint phases** — error message points to `kirby tune`
+- **Incomplete tune package** — a missing `config.yaml` *or* no `sprint/<phase>/train.jsonl` produces the same `tune package not found at <dir> — run 'kirby tune' first` error
 - **Unknown placeholder** — error naming the bad `{token}`
 
 If validation fails, no process is spawned.
