@@ -1387,4 +1387,56 @@ name = \"repo\"
         assert!(n >= 2, "each dataset doc_id is cataloged (got {n}): {cat}");
         std::fs::remove_dir_all(&root).ok();
     }
+
+    #[tokio::test]
+    async fn run_build_codebase_role_default_and_override() {
+        use super::run_build;
+        let root = std::env::temp_dir().join(format!("kirby_cat_code_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/catalog")).unwrap();
+        std::fs::create_dir_all(root.join("srcpile")).unwrap();
+        std::fs::write(root.join("srcpile/lib.rs"),
+            "pub fn add(a: i32, b: i32) -> i32 { a + b } // a small but real code file with enough text\n").unwrap();
+        std::fs::write(root.join("kirby.toml"),
+            "[[source]]\npath = \"srcpile\"\ntype = \"codebase\"\nname = \"mycode\"\n").unwrap();
+
+        run_build(&root).await.unwrap();
+        let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        assert!(cat.lines().any(|l| l.contains("\"source\":\"mycode\"") && l.contains("\"role\":\"code\"")),
+            "codebase defaults to role=code when unconfigured: {cat}");
+
+        // Configured source_defaults must win over the code fallback.
+        std::fs::write(root.join("data/catalog/taxonomy.yaml"),
+            "topics: {}\nsource_defaults:\n  mycode:\n    role: knowledge\n    topics: []\n").unwrap();
+        run_build(&root).await.unwrap();
+        let cat2 = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        assert!(cat2.lines().any(|l| l.contains("\"source\":\"mycode\"") && l.contains("\"role\":\"knowledge\"")),
+            "source_defaults role wins over the code fallback: {cat2}");
+        assert!(!cat2.lines().any(|l| l.contains("\"source\":\"mycode\"") && l.contains("\"role\":\"code\"")));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn catalog_count_matches_total_in_controlled_build() {
+        use super::run_build;
+        let root = std::env::temp_dir().join(format!("kirby_cat_count_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/catalog")).unwrap();
+        // One files source, distinct docs, each with enough text to yield >=1 row and no id collision.
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/one.md"),
+            "First doc about CSS grid layout, covering fr units, named template areas, and gap sizing, \
+             with sufficient descriptive text to survive curation cleanly.\n").unwrap();
+        std::fs::write(root.join("notes/two.md"),
+            "Second doc about TCP networking sockets, covering the three-way handshake, congestion \
+             windows, and retransmission timers, with sufficient descriptive text to survive curation cleanly.\n").unwrap();
+        std::fs::write(root.join("kirby.toml"), "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
+
+        let stats = run_build(&root).await.unwrap();
+        let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        let lines = cat.lines().filter(|l| !l.trim().is_empty()).count();
+        // Sanity check for THIS fixture (every doc yields >=1 row, no id collisions) — not a contract.
+        assert_eq!(lines, stats.total_documents, "catalog covers exactly the counted documents here");
+        std::fs::remove_dir_all(&root).ok();
+    }
 }

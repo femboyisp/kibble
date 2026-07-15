@@ -5,6 +5,16 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Catalog completeness (Spec A)
+
+- **`build` catalogs every source, not just `data/raw`:** `data/catalog/documents.jsonl` and
+  `summary.json` now contain one entry per document for **all** source types — Files/Web/Blog (the
+  `Document` each already builds) and Dataset/Codebase (one synthesized entry per `doc_id`, classified
+  on the rows' non-`system` text). Codebase entries default to `role: "code"` unless `source_defaults`
+  or a per-doc override sets one. Reporting-only — the catalog is not read by `index`/`ask` (retrieval
+  runs off `[index].sources`), so this changes the inventory, not what gets retrieved. No new
+  dependency. (Spec B will add emergent auto-topics.)
+
 ## `kirby train` — run the trainer against the tune package (Tune B)
 
 - **`kirby train`** runs the user-configured `[train].command` (an argv list, no shell) against the
