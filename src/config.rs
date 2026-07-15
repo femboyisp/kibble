@@ -523,6 +523,15 @@ pub struct TuneConfig {
     #[serde(default)] pub phase: Vec<TunePhase>,
 }
 
+#[derive(Debug, Deserialize, Clone, Default)]
+#[allow(dead_code)]
+pub struct TrainConfig {
+    /// argv to run against the tune package (required; empty => error at run time).
+    #[serde(default)] pub command: Vec<String>,
+    /// working directory for the command; default = the resolved [tune].out dir.
+    #[serde(default)] pub cwd: Option<String>,
+}
+
 fn d_cluster_k() -> usize { 12 }
 fn d_cluster_out() -> String { "data/clusters.json".into() }
 fn d_rebalance_share() -> f64 { 0.35 }
@@ -558,6 +567,9 @@ pub struct KirbyConfig {
     pub eval: Option<EvalConfig>,
     #[serde(default)]
     pub tune: Option<TuneConfig>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub train: Option<TrainConfig>,
     #[serde(default)]
     pub fetch: FetchConfig,
     #[serde(default)]
@@ -1024,5 +1036,18 @@ threshold = 0.7
         // defaults
         assert_eq!(t.r, 16);
         assert_eq!(t.max_seq_length, 4096);
+    }
+
+    #[test]
+    fn train_config_parses() {
+        let cfg: KirbyConfig = toml::from_str(
+            "[train]\ncommand = [\"python\", \"t.py\", \"--config\", \"{config}\"]\ncwd = \"data/tune\"\n",
+        ).unwrap();
+        let t = cfg.train.expect("train section");
+        assert_eq!(t.command, vec!["python", "t.py", "--config", "{config}"]);
+        assert_eq!(t.cwd.as_deref(), Some("data/tune"));
+        // absent => None
+        let none: KirbyConfig = toml::from_str("").unwrap();
+        assert!(none.train.is_none());
     }
 }
