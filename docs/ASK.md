@@ -203,11 +203,13 @@ instead of waiting for the full response and printing it all at once.
 
 - **Config:** `[ask].stream` (default `true`). **Per-query override:** `--stream` forces streaming
   on, `--no-stream` forces it off, regardless of the config default.
-- **Active only when it's safe to interleave with a terminal:** streaming actually happens only
-  when stdout is a TTY **and** `--json` isn't set. Piped output (`| cat`, `| tee`, redirected to a
-  file) and `--json` output **always buffer** the full answer before printing — interleaving
-  partial tokens into a JSON document or a non-interactive pipe would corrupt it, so those cases
-  fall back to the same one-shot printing `ask` has always done.
+- **Active only when it's safe to interleave with a terminal:** *text* streaming happens only when
+  stdout is a TTY **and** `--json` isn't set. Piped output (`| cat`, `| tee`, redirected to a file)
+  buffers the full answer — interleaving raw partial tokens into a non-interactive pipe or a JSON
+  document would corrupt it. `--json` output also buffers into a single object **unless** you pass
+  `--stream`, which switches it to the structured NDJSON event stream (see
+  [Streaming `--json`](#streaming---json-ndjson-events) below) — that is the safe way to stream to a
+  machine consumer.
 - **Only *when* text appears, not *what* appears.** Streaming is purely a presentation change: the
   same agentic loop, the same `[n]` citations, the same `Sources:` list and JSON shape come out
   either way — only whether the answer's prose appears incrementally as it's generated versus all
@@ -269,7 +271,7 @@ $ kirby ask "how does exponential backoff work" --json --stream
 {"type":"token","text":" time"}
 {"type":"token","text":" [1]"}
 {"type":"token","text":"."}
-{"type":"answer","answer":"Exponential backoff increases the delay between retries, doubling it each time [1].","grounded":true,"sources":[{"n":1,"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"retrieved":[{"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"searches":1}
+{"type":"answer","answer":"Exponential backoff increases the delay between retries, doubling it each time [1].","grounded":true,"sources":[{"n":1,"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"retrieved":[{"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"searches":2}
 ```
 
 Compare to `kirby ask --json` (buffered):
@@ -284,7 +286,7 @@ Compare to `kirby ask --json` (buffered):
   "retrieved": [
     { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 }
   ],
-  "searches": 1
+  "searches": 2
 }
 ```
 
@@ -538,8 +540,6 @@ chat machinery is the same shared `llm::chat_turn` `kirby bench` already uses (e
 
 ## Out of scope (follow-ups)
 
-- **Streaming for `bench`'s latency measurements** — tracked as #21.
-- **`--json` streaming** — `--json` output always buffers today, even on a TTY; incremental JSON
-  streaming (e.g. NDJSON deltas) is tracked as #22.
+- **Streaming for `bench`'s research method** — tracked as #21.
 - **Conversational memory** (multi-turn `ask` sessions), cross-encoder re-ranking of passages
   before synthesis, and per-source answer filters.

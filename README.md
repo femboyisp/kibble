@@ -314,9 +314,10 @@ query. Citations are tagged **`[local]`** vs **`[web]`** in the `Sources:` list 
 `"kind"` field); fetched pages are cited for that answer only, never added to `data/index`.
 
 Answers **stream token-by-token** in a terminal as the model generates them (`[ask].stream`,
-default on; `--no-stream` to disable, `--stream` to force it) — piped output and `--json` always
-buffer instead. **`--json --stream` streams NDJSON events** for programmatic consumers (search/token
-events → terminal answer/notfound event; no TTY required).
+default on; `--no-stream` to disable, `--stream` to force it) — piped output buffers instead, and
+`--json` buffers into a single object unless paired with `--stream`. **`--json --stream` streams
+NDJSON events** for programmatic consumers (search/token events → terminal answer/notfound event;
+no TTY required).
 
 Key comes from `ASK_API_KEY` / `OPENAI_API_KEY` (env only). No new crate dep; deterministic
 offline tests via a scripted-chat seam and localhost mocks for web mode. See `docs/ASK.md` for the
