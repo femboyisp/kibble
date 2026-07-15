@@ -214,8 +214,46 @@ pub async fn apply_llm_labels(cfg: &crate::config::KirbyConfig, result: &mut Clu
     }
 }
 
+/// Separator between hierarchy levels in an auto-topic path (U+203A with spaces).
+pub const HIERARCHICAL_SEPARATOR: &str = " › ";
+
+fn build_hier_label_prompt(labels: &[String], samples: &[String]) -> String {
+    let mut p = format!(
+        "Name each dataset topic below as a hierarchical category path from broad to specific, \
+         using '{sep}' between levels (2-3 levels, Title Case), e.g. \"Systems{sep}Linux{sep}Memory\". \
+         Return ONLY a JSON array of the path strings, in the same order, and nothing else.\n\n",
+        sep = HIERARCHICAL_SEPARATOR,
+    );
+    for (i, (l, s)) in labels.iter().zip(samples.iter()).enumerate() {
+        let terms = l.replace('-', ", ");
+        let sample: String = s.chars().take(120).collect::<String>().replace('\n', " ");
+        p.push_str(&format!("Topic {}: key terms: {}; sample: {}\n", i + 1, terms, sample));
+    }
+    p
+}
+
+/// Ask the [ask] LLM for hierarchical category paths (one per cluster), reusing the same
+/// chat + parse path as `apply_llm_labels`. Returns `None` (keep prior labels) on any failure:
+/// no [ask] endpoint, transport error, or unparseable/wrong-count response.
+pub async fn hier_labels(cfg: &crate::config::KirbyConfig, term_labels: &[String], samples: &[String]) -> Option<Vec<String>> {
+    if cfg.ask.base_url.is_empty() || term_labels.is_empty() {
+        return None;
+    }
+    let prompt = build_hier_label_prompt(term_labels, samples);
+    let messages = vec![
+        serde_json::json!({"role": "system", "content": "You name dataset topics as concise hierarchical paths."}),
+        serde_json::json!({"role": "user", "content": prompt}),
+    ];
+    let client = crate::net::build_client(cfg.network.proxy.as_deref()).ok()?;
+    let key = crate::llm::env_key(&["ASK_API_KEY", "OPENAI_API_KEY"]);
+    match crate::llm::chat_turn(&client, &cfg.ask.base_url, &cfg.ask.model, &key, &messages, None, 0.0, cfg.ask.max_tokens).await {
+        Ok((Some(content), ..)) => parse_labels(&content, term_labels.len()),
+        _ => None,
+    }
+}
+
 /// The clustering artifact written to `clusters.json`.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct ClusterResult {
     pub k: usize,
     pub model: String,
@@ -596,6 +634,20 @@ mod tests {
         let long = "x".repeat(80);
         let r = parse_labels(&format!("[\"{long}\"]"), 1).unwrap();
         assert_eq!(r[0].chars().count(), 48, "over-long name capped to 48");
+    }
+
+    #[test]
+    fn hier_prompt_mentions_path_format() {
+        let p = build_hier_label_prompt(&["css-grid".to_string()], &["a sample about grid".to_string()]);
+        assert!(p.contains(HIERARCHICAL_SEPARATOR), "prompt shows the path separator");
+        assert!(p.to_lowercase().contains("categor"), "prompt asks for categories/hierarchy");
+    }
+
+    #[test]
+    fn parse_labels_reads_hierarchical_paths() {
+        let resp = "[\"Web › Frontend › CSS\", \"Systems › Linux\"]";
+        let got = parse_labels(resp, 2).unwrap();
+        assert_eq!(got, vec!["Web › Frontend › CSS".to_string(), "Systems › Linux".to_string()]);
     }
 
     #[tokio::test]

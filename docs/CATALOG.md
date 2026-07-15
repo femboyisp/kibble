@@ -62,6 +62,41 @@ taxonomy and overrides:
 So the precedence, highest to lowest, is: **per-doc override > `source_defaults` > Codebase's
 `code` fallback > `is_reference` default**.
 
+## Auto-topics (`[classify]`)
+
+When `[classify].enabled = true`, each catalog document gets a **hierarchical `auto_topic`** (a path
+like `Systems › Linux › Memory`, separator `" › "`) and **`topic_confidence`** (the share of that
+document's rows assigned to its majority topic). The build also writes `data/catalog/topics.json`,
+containing `path`, `size` (document count per topic), and `samples` (up to 3 sample titles per topic).
+
+### How it works
+
+Auto-topics reuse the **train answer-cluster space** — the same centroids as `clusters.json` and
+`[cluster].rebalance`. When rebalancing is enabled, that in-memory clustering is reused exactly, so the
+catalog's topic space matches `clusters.json`; when rebalancing is off, topics are clustered fresh from
+the training split. Each cluster is then LLM-named hierarchically via the `[ask]` LLM (fires whenever
+`[ask].base_url` is set — independent of `[cluster].llm_labels`, which only affects plain `kirby cluster`).
+Each document is assigned the **majority topic of its rows** — if rows from the same document scatter
+across clusters, the document inherits the cluster with the most rows; ties break to the **lowest cluster
+index** (deterministic regardless of HashMap iteration order).
+
+### Caveats
+
+- **Opt-in, default off:** `[classify].enabled = false` → build runs with no embed or LLM calls, and
+  `documents.jsonl` is byte-identical to offline mode.
+- **Requires backends:** needs both `[understand.embed].base_url` (embed backend, e.g. `http://hack-mini.lan:8090/v1`)
+  and an `[ask]` LLM endpoint — the LLM produces the hierarchical names, and the pass skips (rather than
+  emitting flat term labels) when it can't.
+- **Fail-soft:** a missing/erroring embed backend, no `[ask]` LLM (or an unparseable/wrong-count naming
+  reply), no rows, or empty centroids → auto-topics are skipped with a warning to stderr; the rest of the
+  catalog is written intact and the build succeeds (never fails).
+- **Non-deterministic names:** the hierarchical `auto_topic` paths come from the LLM, so they may vary
+  run-to-run. Centroids and document→cluster assignments stay deterministic; only the label text changes.
+- **Reporting-only:** the catalog is never read by `index`/`ask` (retrieval runs off `[index].sources`), so
+  auto-topics are informational — they do not affect retrieval or downstream tools.
+- **Zero-row documents:** if a document produced no rows in the splits, it receives no `auto_topic`
+  and `topic_confidence` stays `None`.
+
 ## Reporting-only
 
 `kirby index`/`ask` retrieve from `[index].sources` (`data/index/chunks.jsonl`), built and read

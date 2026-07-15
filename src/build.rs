@@ -1,6 +1,6 @@
 use crate::catalog::{classify, classify_with_fallback, load_overrides, load_taxonomy, CatalogEntry};
 use crate::codebase::scan_codebase;
-use crate::clean::clean_text;
+pub(crate) use crate::clean::clean_text;
 use crate::config::{detect_type, load_config, SourceType};
 use crate::corpus::{load_raw_docs, Document};
 use crate::dataset::load_dataset_rows;
@@ -168,6 +168,8 @@ pub struct SplitRows {
     pub raw: Vec<Row>,
     pub clean_sources: Vec<String>,
     pub raw_sources: Vec<String>,
+    pub clean_doc_ids: Vec<String>,
+    pub raw_doc_ids: Vec<String>,
 }
 
 pub struct CuratedSplits {
@@ -184,7 +186,7 @@ fn norm_answer(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-fn last_content<'a>(row: &'a Row, role: &str) -> &'a str {
+pub(crate) fn last_content<'a>(row: &'a Row, role: &str) -> &'a str {
     row.messages.iter().rev().find(|m| m.role == role).map(|m| m.content.as_str()).unwrap_or("")
 }
 
@@ -258,12 +260,15 @@ pub fn curate_split(rows: Vec<RowWithMeta>, cfg: &crate::config::CurateConfig) -
         let slot = if b < 78 { entry.0 += 1; &mut train }
                    else if b < 90 { entry.1 += 1; &mut valid }
                    else { entry.2 += 1; &mut test };
+        let doc_id = rm.doc_id.clone();
         if rm.raw {
             slot.raw.push(rm.row);
             slot.raw_sources.push(rm.source);
+            slot.raw_doc_ids.push(doc_id);
         } else {
             slot.clean.push(rm.row);
             slot.clean_sources.push(rm.source);
+            slot.clean_doc_ids.push(doc_id);
         }
     }
     let sources = counts.into_iter().map(|(n, (t, v, te))| (n, t, v, te)).collect();
@@ -283,6 +288,10 @@ fn apply_train_drops(train: &mut SplitRows, drops: &[usize], n_clean: usize) {
     train.raw.retain(|_| { let keep = !drop_set.contains(&j); j += 1; keep });
     let mut cj = n_clean;
     train.raw_sources.retain(|_| { let keep = !drop_set.contains(&cj); cj += 1; keep });
+    let mut di = 0usize;
+    train.clean_doc_ids.retain(|_| { let keep = !drop_set.contains(&di); di += 1; keep });
+    let mut dj = n_clean;
+    train.raw_doc_ids.retain(|_| { let keep = !drop_set.contains(&dj); dj += 1; keep });
 }
 
 /// Embed `texts` and return indices to drop as semantic near-duplicates
@@ -525,6 +534,9 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     // Catalog documents.jsonl + summary.json.
     let cat_dir = data_root.join("catalog");
     std::fs::create_dir_all(&cat_dir)?;
+    if cfg.classify.enabled {
+        crate::classify::apply_auto_topics(&cfg, repo_root, &cat_dir, &curated, inline_clusters.as_ref(), &mut entries).await?;
+    }
     write_catalog(&cat_dir, &entries)?;
 
     // stats.json.
@@ -582,11 +594,17 @@ fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()
         for t in &e.topics {
             *by_topic.entry(t.clone()).or_insert(0) += 1;
         }
-        let row = serde_json::json!({
+        let mut row = serde_json::json!({
             "doc_id": e.doc_id, "source": e.source, "title": e.title,
             "role": e.role, "topics": e.topics, "lora_bucket": e.lora_bucket,
             "rag": e.rag, "is_reference": e.is_reference, "chars": e.chars,
         });
+        if let Some(t) = &e.auto_topic {
+            row["auto_topic"] = serde_json::json!(t);
+        }
+        if let Some(c) = e.topic_confidence {
+            row["topic_confidence"] = serde_json::json!(c);
+        }
         docs_jsonl.push_str(&serde_json::to_string(&row).expect("serialize catalog row"));
         docs_jsonl.push('\n');
     }
@@ -1332,8 +1350,10 @@ name = \"repo\"
         let mut t = SplitRows {
             clean: vec![row("c0"), row("c1"), row("c2")],
             clean_sources: vec!["a".into(), "b".into(), "c".into()],
+            clean_doc_ids: vec!["d0".into(), "d1".into(), "d2".into()],
             raw: vec![row("r0"), row("r1")],
             raw_sources: vec!["d".into(), "e".into()],
+            raw_doc_ids: vec!["d3".into(), "d4".into()],
         };
         // combined indices: clean 0,1,2 ; raw 3(=raw[0]),4(=raw[1]). Drop clean idx1 + raw idx4.
         apply_train_drops(&mut t, &[1, 4], 3);
@@ -1341,6 +1361,8 @@ name = \"repo\"
         assert_eq!(t.clean.len(), 2);
         assert_eq!(t.raw_sources, vec!["d".to_string()]);
         assert_eq!(t.raw.len(), 1);
+        assert_eq!(t.clean_doc_ids, vec!["d0".to_string(), "d2".to_string()]);
+        assert_eq!(t.raw_doc_ids, vec!["d3".to_string()]);
     }
 
     #[test]
@@ -1437,6 +1459,42 @@ name = \"repo\"
         let lines = cat.lines().filter(|l| !l.trim().is_empty()).count();
         // Sanity check for THIS fixture (every doc yields >=1 row, no id collisions) — not a contract.
         assert_eq!(lines, stats.total_documents, "catalog covers exactly the counted documents here");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn classify_disabled_leaves_catalog_byte_identical() {
+        use super::run_build;
+        let root = std::env::temp_dir().join(format!("kirby_classify_off_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/catalog")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a.md"),
+            "A paragraph long enough to survive curation about networking, sockets, and packets on a busy link with plenty of words here.\n").unwrap();
+        std::fs::write(root.join("kirby.toml"),
+            "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
+        run_build(&root).await.unwrap();
+        let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        assert!(!cat.contains("auto_topic"), "classify off → no auto_topic keys");
+        assert!(!root.join("data/catalog/topics.json").exists(), "classify off → no topics.json");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn classify_failsoft_without_embed_backend() {
+        use super::run_build;
+        let root = std::env::temp_dir().join(format!("kirby_classify_failsoft_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/catalog")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a.md"),
+            "A paragraph long enough to survive curation about networking, sockets, and packets on a busy link with plenty of words here.\n").unwrap();
+        // classify enabled but no embed backend ([understand.embed].base_url empty) → fail-soft.
+        std::fs::write(root.join("kirby.toml"),
+            "[classify]\nenabled = true\n[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
+        run_build(&root).await.unwrap();   // must not panic / error
+        let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        assert!(!cat.contains("auto_topic"), "no embed backend → fail-soft, no auto_topic");
         std::fs::remove_dir_all(&root).ok();
     }
 }
