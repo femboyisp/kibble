@@ -182,3 +182,4 @@ The build summary and `stats.json` report `dropped_topic_rebalanced` — the cou
 
 - **Issue #25 (stage C – shipped):** `eval` now gates on topic balance via the `max_topic_share` metric — reads centroids from `clusters.json` and assigns each train answer to its nearest topic, then checks if the largest topic exceeds the threshold. See `docs/EVAL.md` for full details, config, and behavior.
 - **Issue #26 (shipped):** LLM-named labels via `[cluster].llm_labels` — see the "LLM-named labels" section above.
+- **Spec B (shipped):** the same answer-cluster space powers catalog auto-topics when `[classify].enabled = true`. See `docs/CATALOG.md#auto-topics-classify` for details.
