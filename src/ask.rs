@@ -441,13 +441,14 @@ pub enum StreamMode { Off, Text, Json }
 /// Resolve the output mode from the flags. `--json --stream` → NDJSON events (no TTY needed,
 /// machine consumers pipe); text streaming needs a TTY; `--json` alone or non-stream → buffered.
 fn resolve_stream_mode(no_stream: bool, stream_flag: bool, cfg_stream: bool, json: bool, is_terminal: bool) -> StreamMode {
-    let want = if no_stream { false } else if stream_flag { true } else { cfg_stream };
     if json {
-        if want { StreamMode::Json } else { StreamMode::Off }
-    } else if want && is_terminal {
-        StreamMode::Text
+        // NDJSON streaming is opt-in via an explicit --stream; `--json` alone stays a single
+        // buffered object (backward compatible — the `[ask].stream` default does NOT auto-stream
+        // JSON, so scripts that pipe `kirby ask --json` still get one parseable object).
+        if stream_flag && !no_stream { StreamMode::Json } else { StreamMode::Off }
     } else {
-        StreamMode::Off
+        let want = if no_stream { false } else if stream_flag { true } else { cfg_stream };
+        if want && is_terminal { StreamMode::Text } else { StreamMode::Off }
     }
 }
 
@@ -856,7 +857,11 @@ mod tests {
         assert_eq!(resolve_stream_mode(false, true, false, false, true), Text);   // text --stream + TTY → Text
         assert_eq!(resolve_stream_mode(false, true, false, false, false), Off);   // text --stream, no TTY → Off
         assert_eq!(resolve_stream_mode(true, true, true, true, true), Off);       // --no-stream overrides
-        assert_eq!(resolve_stream_mode(false, false, true, true, false), Json);   // cfg default stream + --json → Json
+        // Backward compat: `--json` with the default [ask].stream=true stays BUFFERED (Off);
+        // JSON streaming is opt-in via an explicit --stream only.
+        assert_eq!(resolve_stream_mode(false, false, true, true, false), Off);    // cfg default stream + --json alone → Off (buffered)
+        assert_eq!(resolve_stream_mode(false, true, true, true, false), Json);    // cfg default stream + --json --stream → Json
+        assert_eq!(resolve_stream_mode(true, false, true, false, true), Off);     // --no-stream + text → Off
     }
 
     #[test]
