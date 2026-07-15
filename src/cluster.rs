@@ -223,9 +223,9 @@ pub const HIERARCHICAL_SEPARATOR: &str = " › ";
 fn build_hier_label_prompt(labels: &[String], samples: &[String]) -> String {
     let mut p = format!(
         "Name each dataset topic below as a hierarchical category path from broad to specific, \
-         using ' {sep} ' between levels (2-3 levels, Title Case), e.g. \"Systems{sep}Linux{sep}Memory\". \
+         using '{sep}' between levels (2-3 levels, Title Case), e.g. \"Systems{sep}Linux{sep}Memory\". \
          Return ONLY a JSON array of the path strings, in the same order, and nothing else.\n\n",
-        sep = HIERARCHICAL_SEPARATOR.trim(),
+        sep = HIERARCHICAL_SEPARATOR,
     );
     for (i, (l, s)) in labels.iter().zip(samples.iter()).enumerate() {
         let terms = l.replace('-', ", ");
