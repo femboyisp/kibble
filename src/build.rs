@@ -312,7 +312,6 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     let overrides = load_overrides(&data_root.join("catalog/overrides.json"));
 
     let docs = load_raw_docs(&raw_root)?;
-    let total_documents = docs.len();
 
     let mut all_rows: Vec<RowWithMeta> = Vec::new();
     let mut entries: Vec<CatalogEntry> = Vec::new();
@@ -480,6 +479,13 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         }
     }
 
+    let total_documents = all_rows.iter().map(|r| r.doc_id.as_str()).collect::<HashSet<_>>().len();
+    let mut by_source_docs: BTreeMap<String, HashSet<&str>> = BTreeMap::new();
+    for r in &all_rows {
+        by_source_docs.entry(r.source.clone()).or_default().insert(r.doc_id.as_str());
+    }
+    let by_source: BTreeMap<String, usize> = by_source_docs.into_iter().map(|(k, v)| (k, v.len())).collect();
+
     let mut curated = curate_split(all_rows, &cfg.curate);
 
     let mut dropped_topic_rebalanced = 0usize;
@@ -517,10 +523,6 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     write_catalog(&cat_dir, &entries)?;
 
     // stats.json.
-    let mut by_source: BTreeMap<String, usize> = BTreeMap::new();
-    for d in &docs {
-        *by_source.entry(d.source.clone()).or_insert(0) += 1;
-    }
     let meta_by_name: BTreeMap<String, (String, usize)> = source_meta
         .into_iter().map(|(n, p, s)| (n, (p, s))).collect();
     let sources_json: serde_json::Map<String, serde_json::Value> = curated.sources
@@ -734,6 +736,32 @@ mod tests {
         let stats_txt = fs::read_to_string(root.join("data/datasets/unsloth/stats.json")).unwrap();
         assert!(stats_txt.contains("\"sources\""));
         assert!(stats_txt.contains("\"ext\""));
+    }
+
+    #[tokio::test]
+    async fn run_build_counts_source_documents() {
+        use super::run_build;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("kirby_build_docs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/catalog")).unwrap();
+        // Two dataset rows from one [[source]] jsonl, no data/raw pile at all.
+        fs::write(
+            root.join("ext.jsonl"),
+            "{\"id\":\"a\",\"messages\":[{\"role\":\"user\",\"content\":\"q1\"},{\"role\":\"assistant\",\"content\":\"a distinct first answer here\"}]}\n{\"id\":\"b\",\"messages\":[{\"role\":\"user\",\"content\":\"q2\"},{\"role\":\"assistant\",\"content\":\"a distinct second answer here\"}]}\n",
+        ).unwrap();
+        fs::write(
+            root.join("kirby.toml"),
+            "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n",
+        ).unwrap();
+
+        let stats = run_build(&root).await.unwrap();
+        assert!(stats.total_documents >= 2, "counts the [[source]] docs, not just data/raw (got {})", stats.total_documents);
+        let s: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join("data/datasets/unsloth/stats.json")).unwrap()).unwrap();
+        assert!(s["documents_by_source"]["ext"].as_u64().unwrap() >= 2, "by_source counts the source's docs");
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
