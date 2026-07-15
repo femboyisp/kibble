@@ -9,11 +9,12 @@ the project is pre-1.0 and unversioned.
 
 - **Opt-in emergent document topics.** With `[classify].enabled = true`, `build` tags every catalog
   document with a hierarchical `auto_topic` (e.g. `Systems › Linux › Memory`) + `topic_confidence`,
-  and writes `data/catalog/topics.json`. It reuses the train answer-cluster space (same centroids as
-  `clusters.json`/rebalance — no divergence), LLM-names each cluster hierarchically, and assigns each
-  document the majority topic of its rows (ties → lowest cluster index). Default off → build stays
-  offline and `documents.jsonl` byte-identical. Fail-soft (missing embed/LLM/empty centroids → no
-  auto-topics); reporting-only (not read by `index`/`ask`); LLM naming is non-deterministic. No new
+  and writes `data/catalog/topics.json`. It reuses the train answer-cluster space (rebalance's
+  in-memory centroids when available — matching `clusters.json` — else clustered fresh), LLM-names each
+  cluster hierarchically, and assigns each document the majority topic of its rows (ties → lowest cluster
+  index). Default off → build stays offline and `documents.jsonl` byte-identical. Fail-soft (missing/
+  erroring embed backend, no `[ask]` LLM, or empty centroids → auto-topics skipped, rest of catalog
+  intact); reporting-only (not read by `index`/`ask`); LLM naming is non-deterministic. No new
   dependency. (Spec A shipped the complete inventory; Spec B makes it self-organizing.)
 
 ## Catalog completeness (Spec A)

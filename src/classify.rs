@@ -125,11 +125,16 @@ pub async fn apply_auto_topics(
         eprintln!("kirby: auto-topics skipped (no centroids)");
         return Ok(());
     }
-    // 4. Hierarchical LLM names (keep term labels on failure).
-    let mut labels = cr.labels.clone();
-    if let Some(names) = crate::cluster::hier_labels(cfg, &cr.labels, &cr.samples).await {
-        labels = names;
-    }
+    // 4. Hierarchical LLM names — required. Without a working [ask] LLM (or on an
+    //    unparseable/wrong-count reply) we skip rather than assign flat term labels as
+    //    `auto_topic` (the field's contract is a hierarchical path, or absent).
+    let labels = match crate::cluster::hier_labels(cfg, &cr.labels, &cr.samples).await {
+        Some(names) => names,
+        None => {
+            eprintln!("kirby: auto-topics skipped (no [ask] LLM or unparseable hierarchical names)");
+            return Ok(());
+        }
+    };
     // 5. Assign every row to the reused centroids.
     let assign = crate::cluster::assign_topics(&cr.centroids, &vecs);
     // 6-7. Majority per doc → set entries; write topics.json.

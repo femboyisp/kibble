@@ -72,12 +72,12 @@ containing `path`, `size` (document count per topic), and `samples` (up to 3 sam
 ### How it works
 
 Auto-topics reuse the **train answer-cluster space** — the same centroids as `clusters.json` and
-`[cluster].rebalance`. When rebalancing is enabled, the in-memory clustering is used; otherwise,
-topics are clustered fresh from the training split. The centroids are reused exactly, so the catalog's
-topic space never diverges from `clusters.json`. Each cluster is LLM-named hierarchically (via
-`[ask]` LLM + `[cluster].llm_labels`, or distinctive terms if LLM is unavailable). Each document is
-then assigned the **majority topic of its rows** — if rows from the same document scatter across
-clusters, the document inherits the cluster with the most rows; ties break to the **lowest cluster
+`[cluster].rebalance`. When rebalancing is enabled, that in-memory clustering is reused exactly, so the
+catalog's topic space matches `clusters.json`; when rebalancing is off, topics are clustered fresh from
+the training split. Each cluster is then LLM-named hierarchically via the `[ask]` LLM (fires whenever
+`[ask].base_url` is set — independent of `[cluster].llm_labels`, which only affects plain `kirby cluster`).
+Each document is assigned the **majority topic of its rows** — if rows from the same document scatter
+across clusters, the document inherits the cluster with the most rows; ties break to the **lowest cluster
 index** (deterministic regardless of HashMap iteration order).
 
 ### Caveats
@@ -85,12 +85,13 @@ index** (deterministic regardless of HashMap iteration order).
 - **Opt-in, default off:** `[classify].enabled = false` → build runs with no embed or LLM calls, and
   `documents.jsonl` is byte-identical to offline mode.
 - **Requires backends:** needs both `[understand.embed].base_url` (embed backend, e.g. `http://hack-mini.lan:8090/v1`)
-  and an `[ask]` LLM endpoint configured.
-- **Fail-soft:** missing embed backend, LLM unavailable, embedding errors, or empty centroids → auto-topics
-  are silently skipped with a warning to stderr; the rest of the catalog is written intact and the build
-  succeeds (never fails).
-- **Non-deterministic names:** with `[cluster].llm_labels` on, the hierarchical `auto_topic` names may vary
-  run-to-run if the LLM's output differs. Centroids and doc assignments stay deterministic; only label text changes.
+  and an `[ask]` LLM endpoint — the LLM produces the hierarchical names, and the pass skips (rather than
+  emitting flat term labels) when it can't.
+- **Fail-soft:** a missing/erroring embed backend, no `[ask]` LLM (or an unparseable/wrong-count naming
+  reply), no rows, or empty centroids → auto-topics are skipped with a warning to stderr; the rest of the
+  catalog is written intact and the build succeeds (never fails).
+- **Non-deterministic names:** the hierarchical `auto_topic` paths come from the LLM, so they may vary
+  run-to-run. Centroids and document→cluster assignments stay deterministic; only the label text changes.
 - **Reporting-only:** the catalog is never read by `index`/`ask` (retrieval runs off `[index].sources`), so
   auto-topics are informational — they do not affect retrieval or downstream tools.
 - **Zero-row documents:** if a document produced no rows in the splits, it receives no `auto_topic`
