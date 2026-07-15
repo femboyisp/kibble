@@ -91,10 +91,11 @@ Cluster writes `data/clusters.json` (configurable via `[cluster].out`) with full
 
 ```toml
 [cluster]
-k              = 12                  # default
-enabled        = true               # default
-out            = "data/clusters.json" # default
-llm_labels     = false               # default: opt-in; set to true for LLM-named topic labels
+k                = 12                  # default
+min_cluster_size = 2                   # default; 0/1 = off
+enabled          = true                # default
+out              = "data/clusters.json" # default
+llm_labels       = false                # default: opt-in; set to true for LLM-named topic labels
 
 [understand.embed]
 base_url   = "http://hack-mini.lan:8090/v1"  # empty (default) = clustering skipped
@@ -104,10 +105,12 @@ store      = "data/embeddings"
 ```
 
 - `[cluster].k` — target number of topics (clamped internally to 1 ≤ k ≤ # rows)
+- `[cluster].min_cluster_size` — after k-means, any cluster smaller than this is merged into its nearest surviving centroid (deterministic; `0`/`1` disables merging). So a too-high `k` no longer leaves size-1/2 topics. Note: the post-merge topic count can be lower than `k`.
 - `[cluster].enabled` — gates the automatic run during `kirby build`; the standalone `kirby cluster` command always runs (subject to dataset and embed-backend checks)
 - `[cluster].out` — where `clusters.json` is written
 - `[cluster].llm_labels` — when `true`, replaces distinctive-term labels with LLM-generated topic names; default `false` (requires configured `[ask]` endpoint)
 - The embedder config (`[understand.embed]`) is **reused**: if the backend is not configured, clustering is skipped with a warning and the build unaffected
+- **Note:** `stats.total_documents` and `documents_by_source` (in `stats.json` written by `kirby build`) now count documents from all sources — `data/raw` plus every `[[source]]` section — not just the `data/raw` pile, so a `[[source]]`-only build reports actual document counts.
 
 ## Auto-run during build
 
