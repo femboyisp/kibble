@@ -68,6 +68,14 @@ pub trait Chat {
         -> io::Result<(Option<String>, Vec<crate::llm::ToolCall>)>;
 }
 
+fn emit_piece(mode: StreamMode, text: &str) {
+    match mode {
+        StreamMode::Text => { print!("{text}"); let _ = std::io::stdout().flush(); }
+        StreamMode::Json => { println!("{}", token_event(text)); }
+        StreamMode::Off => {}
+    }
+}
+
 /// Real chat backend (the served LLM at `[ask].base_url`).
 pub struct EndpointChat {
     client: reqwest::Client,
@@ -76,10 +84,10 @@ pub struct EndpointChat {
     key: String,
     temperature: f64,
     max_tokens: usize,
-    stream: bool,
+    mode: StreamMode,
 }
 impl EndpointChat {
-    pub fn new(cfg: &AskConfig, proxy: Option<&str>, stream: bool) -> io::Result<Self> {
+    pub fn new(cfg: &AskConfig, proxy: Option<&str>, mode: StreamMode) -> io::Result<Self> {
         let client = crate::net::build_client(proxy).map_err(|e| io::Error::other(e.to_string()))?;
         Ok(EndpointChat {
             client,
@@ -88,30 +96,25 @@ impl EndpointChat {
             key: crate::llm::env_key(&["ASK_API_KEY", "OPENAI_API_KEY"]),
             temperature: cfg.temperature,
             max_tokens: cfg.max_tokens,
-            stream,
+            mode,
         })
     }
 }
 impl Chat for EndpointChat {
     async fn turn(&self, messages: &[serde_json::Value], tools: Option<&serde_json::Value>)
         -> io::Result<(Option<String>, Vec<crate::llm::ToolCall>)> {
-        if self.stream {
+        if self.mode != StreamMode::Off {
             use std::cell::RefCell;
             let held = RefCell::new(String::new());
             let live = RefCell::new(false);
             let (content, calls) = crate::llm::chat_turn_stream(
                 &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.temperature, self.max_tokens,
                 |piece| {
-                    if *live.borrow() {
-                        print!("{piece}");
-                        let _ = std::io::stdout().flush();
-                        return;
-                    }
+                    if *live.borrow() { emit_piece(self.mode, piece); return; }
                     held.borrow_mut().push_str(piece);
                     let diverged = { let h = held.borrow(); !"NOTFOUND".starts_with(h.trim_start()) };
                     if diverged {
-                        print!("{}", held.borrow());
-                        let _ = std::io::stdout().flush();
+                        emit_piece(self.mode, held.borrow().as_str());
                         held.borrow_mut().clear();
                         *live.borrow_mut() = true;
                     }
@@ -119,8 +122,7 @@ impl Chat for EndpointChat {
             ).await?;
             // Stream ended while still holding a NOTFOUND-prefix: show it only if it's a real (non-sentinel) short answer.
             if !*live.borrow() && content.as_deref().map(str::trim) != Some("NOTFOUND") {
-                print!("{}", held.borrow());
-                let _ = std::io::stdout().flush();
+                emit_piece(self.mode, held.borrow().as_str());
             }
             Ok((content, calls))
         } else {
@@ -282,7 +284,7 @@ fn classify(content: Option<String>, registry: &[Passage], searches: usize) -> O
 
 /// Agentic grounded answer: seed a search, let the model search more (≤ max_rounds),
 /// then return a cited answer or NotFound.
-pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, question: &str, web: Option<&WebCtx>, progress: bool) -> io::Result<Outcome> {
+pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, question: &str, web: Option<&WebCtx>, mode: StreamMode) -> io::Result<Outcome> {
     let tools = {
         let mut t = search_tool();
         if web.is_some() {
@@ -320,7 +322,8 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
             let result = match c.name.as_str() {
                 "search_corpus" => {
                     let q = query_of(&c.arguments);
-                    if progress { eprintln!("  ⋯ searching corpus: {q:?}"); }
+                    if mode == StreamMode::Json { println!("{}", search_event(&q, "corpus")); }
+                    else if mode == StreamMode::Text { eprintln!("  ⋯ searching corpus: {q:?}"); }
                     searches += 1;
                     match run_search(repo_root, cfg, &q, &mut registry, &mut seen).await {
                         Ok(s) => s,
@@ -330,7 +333,8 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
                 "web_search" => match web {
                     Some(ctx) => {
                         let q = query_of(&c.arguments);
-                        if progress { eprintln!("  ⋯ web search: {q:?}"); }
+                        if mode == StreamMode::Json { println!("{}", search_event(&q, "web")); }
+                        else if mode == StreamMode::Text { eprintln!("  ⋯ web search: {q:?}"); }
                         run_web_search(ctx, &q, &mut registry, &mut seen).await
                     }
                     None => "web is disabled".to_string(),
@@ -338,7 +342,8 @@ pub async fn answer<C: Chat>(chat: &C, repo_root: &Path, cfg: &AskConfig, questi
                 "fetch_page" => match web {
                     Some(ctx) => {
                         let u = url_of(&c.arguments);
-                        if progress { eprintln!("  ⋯ fetch: {u}"); }
+                        if mode == StreamMode::Json { println!("{}", search_event(&u, "fetch")); }
+                        else if mode == StreamMode::Text { eprintln!("  ⋯ fetch: {u}"); }
                         run_fetch_page(ctx, &u, &mut registry, &mut seen).await
                     }
                     None => "web is disabled".to_string(),
@@ -430,12 +435,49 @@ fn answer_json(answer: &str, grounded: bool, sources: &[Source], retrieved: &[Pa
     })
 }
 
-fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize, streamed: bool) {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum StreamMode { Off, Text, Json }
+
+/// Resolve the output mode from the flags. `--json --stream` → NDJSON events (no TTY needed,
+/// machine consumers pipe); text streaming needs a TTY; `--json` alone or non-stream → buffered.
+fn resolve_stream_mode(no_stream: bool, stream_flag: bool, cfg_stream: bool, json: bool, is_terminal: bool) -> StreamMode {
+    if json {
+        // NDJSON streaming is opt-in via an explicit --stream; `--json` alone stays a single
+        // buffered object (backward compatible — the `[ask].stream` default does NOT auto-stream
+        // JSON, so scripts that pipe `kirby ask --json` still get one parseable object).
+        if stream_flag && !no_stream { StreamMode::Json } else { StreamMode::Off }
+    } else {
+        let want = if no_stream { false } else if stream_flag { true } else { cfg_stream };
+        if want && is_terminal { StreamMode::Text } else { StreamMode::Off }
+    }
+}
+
+fn token_event(text: &str) -> String {
+    serde_json::json!({ "type": "token", "text": text }).to_string()
+}
+fn search_event(query: &str, kind: &str) -> String {
+    serde_json::json!({ "type": "search", "query": query, "kind": kind }).to_string()
+}
+fn notfound_event(searches: usize) -> String {
+    serde_json::json!({ "type": "notfound", "searches": searches }).to_string()
+}
+fn answer_event(answer: &str, grounded: bool, sources: &[Source], retrieved: &[Passage], searches: usize) -> String {
+    let mut v = answer_json(answer, grounded, sources, retrieved, searches);
+    v["type"] = serde_json::json!("answer");
+    v.to_string()
+}
+
+fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize, mode: StreamMode) {
     if let Outcome::Answered { answer, sources, retrieved, .. } = out {
         if json {
-            println!("{}", serde_json::to_string_pretty(&answer_json(answer, grounded, sources, retrieved, searches)).unwrap());
+            if mode == StreamMode::Json {
+                println!("{}", answer_event(answer, grounded, sources, retrieved, searches));
+            } else {
+                println!("{}", serde_json::to_string_pretty(&answer_json(answer, grounded, sources, retrieved, searches)).unwrap());
+            }
             return;
         }
+        let streamed = mode == StreamMode::Text;
         if streamed {
             println!();          // end the streamed body's line
             println!();          // blank separator before Sources, matching the buffered path
@@ -454,8 +496,13 @@ fn read_line(prompt: &str) -> String {
     s.trim().to_string()
 }
 
-async fn try_chance<C: Chat>(chat: &C, question: &str, json: bool, streamed: bool) -> io::Result<()> {
-    if streamed {
+async fn try_chance<C: Chat>(chat: &C, question: &str, json: bool, mode: StreamMode) -> io::Result<()> {
+    if mode == StreamMode::Json {
+        let a = answer_ungrounded(chat, question).await?;   // streams token events via the chat's Json mode
+        println!("{}", answer_event(&a, false, &[], &[], 0));
+        return Ok(());
+    }
+    if mode == StreamMode::Text {
         eprintln!("⚠ Not in your corpus — general knowledge, may be out of date. Verify independently.");
         let _ = answer_ungrounded(chat, question).await?;   // streams live to stdout
         println!();                                          // end the streamed line
@@ -494,10 +541,9 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
     if cfg.base_url.is_empty() {
         return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
     }
-    let stream_on = (if no_stream_flag { false } else if stream_flag { true } else { cfg.stream })
-        && std::io::stdout().is_terminal() && !json;
+    let mode = resolve_stream_mode(no_stream_flag, stream_flag, cfg.stream, json, std::io::stdout().is_terminal());
     let proxy = full.network.proxy;
-    let chat = EndpointChat::new(&cfg, proxy.as_deref(), stream_on)?;
+    let chat = EndpointChat::new(&cfg, proxy.as_deref(), mode)?;
 
     let web_on = if no_web_flag { false } else if web_flag { true } else { full.web.default };
     let webctx = if web_on {
@@ -511,16 +557,17 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
 
     let mut question = question.to_string();
     loop {
-        let out = answer(&chat, repo_root, &cfg, &question, webctx.as_ref(), stream_on).await?;
+        let out = answer(&chat, repo_root, &cfg, &question, webctx.as_ref(), mode).await?;
         match &out {
             Outcome::Answered { searches, .. } => {
-                print_answer(&out, true, json, show_context, *searches, stream_on);
+                print_answer(&out, true, json, show_context, *searches, mode);
                 return Ok(());
             }
             Outcome::NotFound { searches } => {
                 if chance {
-                    return try_chance(&chat, &question, json, stream_on).await;
+                    return try_chance(&chat, &question, json, mode).await;
                 }
+                if mode == StreamMode::Json { println!("{}", notfound_event(*searches)); return Ok(()); }
                 if !std::io::stdin().is_terminal() || json {
                     print_not_found_options(json, *searches);
                     return Ok(());
@@ -548,7 +595,7 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
                         let more = read_line("  add detail: ");
                         question = format!("{question} {more}");
                     }
-                    Choice::Chance => return try_chance(&chat, &question, json, stream_on).await,
+                    Choice::Chance => return try_chance(&chat, &question, json, mode).await,
                     Choice::Quit | Choice::Unknown => {
                         print_not_found_options(json, *searches);
                         return Ok(());
@@ -630,7 +677,7 @@ mod tests {
         let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
         // seed search(question="fox") finds fox.md as [1]; model answers citing [1].
         let chat = ScriptedChat::new(vec![(Some("Foxes jump [1].".into()), vec![])]);
-        let out = answer(&chat, &dir, &cfg, "fox", None, false).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "fox", None, StreamMode::Off).await.unwrap();
         match out {
             Outcome::Answered { answer, sources, searches, .. } => {
                 assert_eq!(answer, "Foxes jump [1].");
@@ -652,7 +699,7 @@ mod tests {
             (None, vec![tc("fox")]),
             (Some("The fox jumps [1].".into()), vec![]),
         ]);
-        let out = answer(&chat, &dir, &cfg, "animal that jumps", None, false).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "animal that jumps", None, StreamMode::Off).await.unwrap();
         match out {
             Outcome::Answered { searches, sources, .. } => {
                 assert!(searches >= 2);
@@ -668,7 +715,7 @@ mod tests {
         let dir = temp_index("nf").await;
         let cfg = AskConfig { k: 3, max_rounds: 3, ..Default::default() };
         let chat = ScriptedChat::new(vec![(Some("NOTFOUND".into()), vec![])]);
-        let out = answer(&chat, &dir, &cfg, "quantum chromodynamics", None, false).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "quantum chromodynamics", None, StreamMode::Off).await.unwrap();
         assert!(matches!(out, Outcome::NotFound { .. }));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -729,7 +776,7 @@ mod tests {
             (None, vec![crate::llm::ToolCall { id: "c2".into(), name: "fetch_page".into(), arguments: format!("{{\"url\":\"{page}\"}}") }]),
             (Some("It is 42 [1].".into()), vec![]),
         ]);
-        let out = answer(&chat, &dir, &cfg, "meaning of life", Some(&ctx), false).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "meaning of life", Some(&ctx), StreamMode::Off).await.unwrap();
         match out {
             Outcome::Answered { sources, .. } => {
                 assert_eq!(sources.len(), 1);
@@ -754,7 +801,7 @@ mod tests {
             (None, vec![crate::llm::ToolCall { id: "c1".into(), name: "web_search".into(), arguments: "{\"query\":\"fox facts\"}".into() }]),
             (Some("Foxes jump [1] and are canids [2].".into()), vec![]),
         ]);
-        let out = answer(&chat, &dir, &cfg, "fox", Some(&ctx), false).await.unwrap();
+        let out = answer(&chat, &dir, &cfg, "fox", Some(&ctx), StreamMode::Off).await.unwrap();
         match out {
             Outcome::Answered { sources, .. } => {
                 assert_eq!(sources.len(), 2);
@@ -800,5 +847,35 @@ mod tests {
         assert_eq!(ret.len(), 1);
         assert_eq!(ret[0]["title"], "t");
         assert_eq!(ret[0]["kind"], "local");
+    }
+
+    #[test]
+    fn resolve_stream_mode_cases() {
+        use StreamMode::*;
+        assert_eq!(resolve_stream_mode(false, true, false, true, false), Json);   // --json --stream, no TTY → Json
+        assert_eq!(resolve_stream_mode(false, false, false, true, true), Off);    // --json alone → Off
+        assert_eq!(resolve_stream_mode(false, true, false, false, true), Text);   // text --stream + TTY → Text
+        assert_eq!(resolve_stream_mode(false, true, false, false, false), Off);   // text --stream, no TTY → Off
+        assert_eq!(resolve_stream_mode(true, true, true, true, true), Off);       // --no-stream overrides
+        // Backward compat: `--json` with the default [ask].stream=true stays BUFFERED (Off);
+        // JSON streaming is opt-in via an explicit --stream only.
+        assert_eq!(resolve_stream_mode(false, false, true, true, false), Off);    // cfg default stream + --json alone → Off (buffered)
+        assert_eq!(resolve_stream_mode(false, true, true, true, false), Json);    // cfg default stream + --json --stream → Json
+        assert_eq!(resolve_stream_mode(true, false, true, false, true), Off);     // --no-stream + text → Off
+    }
+
+    #[test]
+    fn event_builders_shapes() {
+        assert!(!token_event("hi").contains('\n'), "events are one line");
+        let t: serde_json::Value = serde_json::from_str(&token_event("hi")).unwrap();
+        assert_eq!(t["type"], "token"); assert_eq!(t["text"], "hi");
+        let s: serde_json::Value = serde_json::from_str(&search_event("q", "web")).unwrap();
+        assert_eq!(s["type"], "search"); assert_eq!(s["kind"], "web"); assert_eq!(s["query"], "q");
+        let nf: serde_json::Value = serde_json::from_str(&notfound_event(2)).unwrap();
+        assert_eq!(nf["type"], "notfound"); assert_eq!(nf["searches"], 2);
+        let passages = vec![Passage { n: 1, kind: SourceKind::Corpus, source: "s".into(), title: "t".into(), text: "x".into(), score: 0.9 }];
+        let a: serde_json::Value = serde_json::from_str(&answer_event("hi", true, &[], &passages, 1)).unwrap();
+        assert_eq!(a["type"], "answer"); assert_eq!(a["answer"], "hi"); assert_eq!(a["grounded"], true);
+        assert_eq!(a["retrieved"].as_array().unwrap().len(), 1);
     }
 }

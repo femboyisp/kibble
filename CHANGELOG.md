@@ -5,6 +5,15 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## `ask --json --stream` — NDJSON event streaming
+
+- **`kirby ask --json --stream`** now streams the answer as newline-delimited JSON events —
+  `{"type":"search",…}` for each agentic retrieval, `{"type":"token","text":…}` as the model
+  generates, then a terminal `{"type":"answer",…}` (same fields as the buffered `--json` object) or
+  `{"type":"notfound",…}`. Lets programmatic consumers stream an agentic RAG answer; unlike text
+  streaming it does not require a TTY. `--json` alone is unchanged (single buffered object). No new
+  dependency (#22).
+
 ## `kirby tune` — generate the training curriculum from the build
 
 - **`kirby tune`** turns the built dataset into the Unsloth trainer's phased **sprint curriculum**

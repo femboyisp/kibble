@@ -203,11 +203,13 @@ instead of waiting for the full response and printing it all at once.
 
 - **Config:** `[ask].stream` (default `true`). **Per-query override:** `--stream` forces streaming
   on, `--no-stream` forces it off, regardless of the config default.
-- **Active only when it's safe to interleave with a terminal:** streaming actually happens only
-  when stdout is a TTY **and** `--json` isn't set. Piped output (`| cat`, `| tee`, redirected to a
-  file) and `--json` output **always buffer** the full answer before printing — interleaving
-  partial tokens into a JSON document or a non-interactive pipe would corrupt it, so those cases
-  fall back to the same one-shot printing `ask` has always done.
+- **Active only when it's safe to interleave with a terminal:** *text* streaming happens only when
+  stdout is a TTY **and** `--json` isn't set. Piped output (`| cat`, `| tee`, redirected to a file)
+  buffers the full answer — interleaving raw partial tokens into a non-interactive pipe or a JSON
+  document would corrupt it. `--json` output also buffers into a single object **unless** you pass
+  `--stream`, which switches it to the structured NDJSON event stream (see
+  [Streaming `--json`](#streaming---json-ndjson-events) below) — that is the safe way to stream to a
+  machine consumer.
 - **Only *when* text appears, not *what* appears.** Streaming is purely a presentation change: the
   same agentic loop, the same `[n]` citations, the same `Sources:` list and JSON shape come out
   either way — only whether the answer's prose appears incrementally as it's generated versus all
@@ -231,9 +233,65 @@ deltas (forwarded live to the terminal) and tool-call deltas, and returns the sa
 `(Option<String>, Vec<ToolCall>)` shape as the non-streaming `chat_turn` — so the tool-call loop,
 citation parsing, and `NOTFOUND` classification are all unchanged.
 
+### Streaming `--json` (NDJSON events)
+
+`--json --stream` emits the answer as **newline-delimited JSON events**, making it possible for
+programmatic consumers to stream an agentic RAG answer without requiring a TTY. This is distinct
+from `--json` alone, which always buffers the full answer into a single object (backward
+compatible — `[ask].stream` does not auto-stream JSON, so scripts piping `kirby ask --json` get
+one parseable object for easy handling).
+
+**Events:**
+
+- `{"type":"search","query":"…","kind":"corpus"|"web"|"fetch"}` — emitted once per tool call
+  (corpus search, web search, or page fetch). The `query` for fetch is the URL being fetched.
+- `{"type":"token","text":"…"}` — emitted as the model generates each token.
+- Terminal event: either `{"type":"answer",…}` (same fields as the buffered `--json` object:
+  `answer`, `grounded`, `sources`, `retrieved`, `searches`) or `{"type":"notfound","searches":N}`.
+
+Consumers should ignore unknown `type` values for forward compatibility. A mid-stream error
+propagates with a non-zero exit code — no partial `answer` event is emitted. `--chance` /
+general-knowledge answers stream tokens then emit a terminal `answer` event with `grounded:false`.
+
+**Example transcript:**
+
+```
+$ kirby ask "how does exponential backoff work" --json --stream
+{"type":"search","query":"retry backoff strategy","kind":"corpus"}
+{"type":"token","text":"Exponential"}
+{"type":"token","text":" backoff"}
+{"type":"token","text":" increases"}
+{"type":"token","text":" the delay"}
+{"type":"token","text":" between"}
+{"type":"token","text":" retries"}
+{"type":"token","text":","}
+{"type":"token","text":" doubling"}
+{"type":"token","text":" it"}
+{"type":"token","text":" each"}
+{"type":"token","text":" time"}
+{"type":"token","text":" [1]"}
+{"type":"token","text":"."}
+{"type":"answer","answer":"Exponential backoff increases the delay between retries, doubling it each time [1].","grounded":true,"sources":[{"n":1,"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"retrieved":[{"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"searches":2}
+```
+
+Compare to `kirby ask --json` (buffered):
+
+```json
+{
+  "answer": "Exponential backoff increases the delay between retries, doubling it each time [1].",
+  "grounded": true,
+  "sources": [
+    { "n": 1, "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 }
+  ],
+  "retrieved": [
+    { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 }
+  ],
+  "searches": 2
+}
+```
+
 **Follow-ups (tracked, not yet done):** streaming isn't wired into `kirby bench`'s latency
-measurements yet (#21), and `--json` output doesn't stream incrementally even under a TTY — it
-always buffers (#22).
+measurements yet (#21).
 
 ## Web-augmented answers
 
@@ -482,8 +540,6 @@ chat machinery is the same shared `llm::chat_turn` `kirby bench` already uses (e
 
 ## Out of scope (follow-ups)
 
-- **Streaming for `bench`'s latency measurements** — tracked as #21.
-- **`--json` streaming** — `--json` output always buffers today, even on a TTY; incremental JSON
-  streaming (e.g. NDJSON deltas) is tracked as #22.
+- **Streaming for `bench`'s research method** — tracked as #21.
 - **Conversational memory** (multi-turn `ask` sessions), cross-encoder re-ranking of passages
   before synthesis, and per-source answer filters.
