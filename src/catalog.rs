@@ -78,10 +78,18 @@ pub fn load_overrides(path: &Path) -> Overrides {
         .unwrap_or_default()
 }
 
+/// Classify `doc` with no fallback role. Thin wrapper over [`classify_with_fallback`].
 pub fn classify(doc: &Document, taxonomy: &Taxonomy, overrides: &Overrides) -> CatalogEntry {
+    classify_with_fallback(doc, taxonomy, overrides, None)
+}
+
+/// Classify `doc`, using `fallback_role` as the role when the taxonomy has no source_default
+/// for `doc.source` (per-doc overrides and source_defaults still take precedence).
+pub fn classify_with_fallback(doc: &Document, taxonomy: &Taxonomy, overrides: &Overrides, fallback_role: Option<&str>) -> CatalogEntry {
     let default = taxonomy.source_defaults.get(&doc.source);
     let mut role = default
         .map(|d| d.role.clone())
+        .or_else(|| fallback_role.map(|r| r.to_string()))
         .unwrap_or_else(|| if doc.is_reference { "reference".to_string() } else { "style".to_string() });
     let mut topics: Vec<String> = default.map(|d| d.topics.clone()).unwrap_or_default();
 
@@ -93,10 +101,18 @@ pub fn classify(doc: &Document, taxonomy: &Taxonomy, overrides: &Overrides) -> C
         s.push_str(&body.to_lowercase());
         s
     };
-    for (topic, def) in &taxonomy.topics {
-        if def.keywords.iter().any(|k| hay.contains(&k.to_lowercase())) && !topics.contains(topic) {
-            topics.push(topic.clone());
-        }
+    // Sorted so keyword-matched topics land in a deterministic order (taxonomy.topics is a HashMap).
+    let mut matched: Vec<&String> = taxonomy
+        .topics
+        .iter()
+        .filter(|(topic, def)| {
+            def.keywords.iter().any(|k| hay.contains(&k.to_lowercase())) && !topics.contains(*topic)
+        })
+        .map(|(topic, _)| topic)
+        .collect();
+    matched.sort();
+    for topic in matched {
+        topics.push(topic.clone());
     }
 
     let mut lora_bucket = lora_bucket_for(&role);
