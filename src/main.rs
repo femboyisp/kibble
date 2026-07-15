@@ -101,6 +101,9 @@ enum Command {
         /// Exit nonzero if the model fails the benchmark gate.
         #[arg(long)]
         strict: bool,
+        /// Stream the model's output to stderr during research-method runs.
+        #[arg(long)]
+        stream: bool,
     },
     /// Compile soul.toml into serving artifacts (generation_config, system_prompt, tools, chat_template, manifest).
     Soul {
@@ -308,8 +311,8 @@ async fn main() {
                 }
             }
         }
-        Command::Bench { strict } => {
-            let r = bench::run_bench(std::path::Path::new("."), strict).await.expect("bench");
+        Command::Bench { strict, stream } => {
+            let r = bench::run_bench(std::path::Path::new("."), strict, stream).await.expect("bench");
             println!("Benchmarks: {}/100 — {} ({} suites)", r.quality_score,
                 if r.overall { "PASS" } else { "FAIL" }, r.benchmarks.len());
             for b in &r.benchmarks {
