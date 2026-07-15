@@ -105,7 +105,7 @@ store      = "data/embeddings"
 ```
 
 - `[cluster].k` — target number of topics (clamped internally to 1 ≤ k ≤ # rows)
-- `[cluster].min_cluster_size` — after k-means, any cluster smaller than this is merged into its nearest surviving centroid (deterministic; `0`/`1` disables merging). So a too-high `k` no longer leaves size-1/2 topics. Note: the post-merge topic count can be lower than `k`.
+- `[cluster].min_cluster_size` — after k-means, any cluster *smaller than* this (count `< min_cluster_size`) is merged into its nearest surviving centroid (deterministic; `0`/`1` disables merging). At the default `2` this folds only singleton (size-1) topics; raise it to also merge larger runts (e.g. `3` folds size-1/2 clusters). Note: the post-merge topic count can be lower than `k`.
 - `[cluster].enabled` — gates the automatic run during `kirby build`; the standalone `kirby cluster` command always runs (subject to dataset and embed-backend checks)
 - `[cluster].out` — where `clusters.json` is written
 - `[cluster].llm_labels` — when `true`, replaces distinctive-term labels with LLM-generated topic names; default `false` (requires configured `[ask]` endpoint)

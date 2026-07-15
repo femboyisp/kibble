@@ -12,9 +12,10 @@ the project is pre-1.0 and unversioned.
   Web/Blog) — previously they counted only the `data/raw` pile, so a `[[source]]`-only build reported
   `0 docs`.
 - **`cluster` guards degenerate tiny topics:** `[cluster].min_cluster_size` (default `2`) merges any
-  cluster smaller than the threshold into its nearest neighbor after k-means (deterministic; `0`/`1`
-  = off), so a too-high `k` no longer leaves size-1/2 topics. The post-merge topic count can be lower
-  than `k`. No new dependency.
+  cluster *smaller than* the threshold into its nearest neighbor after k-means (deterministic; `0`/`1`
+  = off), so a too-high `k` no longer leaves singleton topics (raise the threshold to also fold larger
+  runts — e.g. `3` merges size-1/2 clusters). The post-merge topic count can be lower than `k`. No new
+  dependency.
 
 ## `bench --stream` — live research output
 

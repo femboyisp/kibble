@@ -259,6 +259,10 @@ fn merge_small_clusters(assign: &[usize], centroids: &[Vec<f32>], vecs: &[Vec<f3
             normalize(&mut sums[c]);
             out_centroids.push(std::mem::take(&mut sums[c]));
         } else {
+            // A survivor keeps all its own members after reassignment (dropping non-surviving
+            // rivals can only add members, never remove them), so this is unreachable when k-means
+            // converged. It guards the rare stale-assignment case (k-means hit MAX_ITERS): keep the
+            // pre-merge centroid rather than emitting a zero vector.
             out_centroids.push(surviving_centroids[c].clone());
         }
     }
