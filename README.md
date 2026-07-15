@@ -351,7 +351,8 @@ A benchmark = a `[[bench.benchmark]]` entry + a `cases.jsonl`; **add a file → 
 A **web-research / tool-execution** method (`method = "research"`) runs an agentic loop — the model
 calls `web_search` / `fetch_page` (SearXNG or DuckDuckGo + KIRBY's page fetch), the harness executes
 them, and the final answer is scored + timed end-to-end (the measurable "beat-Perplexity"). `fetch_page`
-is SSRF-guarded + byte-capped. See `docs/BENCH.md`.
+is SSRF-guarded + byte-capped. Add `--stream` to watch the model's research output live on stderr
+(research-only; scoring and stdout are unchanged). See `docs/BENCH.md`.
 
 ## Extract
 

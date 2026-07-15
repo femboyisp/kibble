@@ -9,9 +9,10 @@ the project is pre-1.0 and unversioned.
 
 - **`kirby bench --stream`** streams the model's output to **stderr** during `method="research"`
   benchmark runs, for live visibility. Research-only (non-research methods are single-shot and
-  unaffected); **scoring, metrics, `--strict` gating, and stdout (`report.json` / the table) are
-  byte-identical** with or without the flag — the streamed turn's latency is measured locally.
-  Opt-in, default off. Reuses `llm::chat_turn_stream`; no new dependency (#21).
+  unaffected); **the scored answer, score, `--strict` gate, and stdout (`report.json` / the table)
+  are byte-identical** with or without the flag — only live stderr output is added (the streamed
+  turn's latency is measured locally, same as buffered; latency naturally varies run-to-run either
+  way). Opt-in, default off. Reuses `llm::chat_turn_stream`; no new dependency (#21).
 
 ## `ask --json --stream` — NDJSON event streaming
 
