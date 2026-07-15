@@ -386,6 +386,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 for row in doc_to_rows(&doc) {
                     all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                 }
+                entries.push(classify(&doc, &taxonomy, &overrides));
                 source_meta.push((name, source.path.clone(), 0));
             }
             SourceType::Files => {
@@ -419,6 +420,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                     for row in doc_to_rows(&doc) {
                         all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                     }
+                    entries.push(classify(&doc, &taxonomy, &overrides));
                 }
                 source_meta.push((name, dir.display().to_string(), 0));
             }
@@ -442,6 +444,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 for row in doc_to_rows(&doc) {
                     all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                 }
+                entries.push(classify(&doc, &taxonomy, &overrides));
                 source_meta.push((name, file.display().to_string(), 0));
             }
         }
@@ -1049,6 +1052,31 @@ name = \"repo\"
             .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
             .collect::<String>();
         assert!(combined.contains("longform note"));
+    }
+
+    #[tokio::test]
+    async fn run_build_catalogs_files_source() {
+        use super::run_build;
+        let root = std::env::temp_dir().join(format!("kirby_cat_files_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/catalog")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/alpha.md"),
+            "# Alpha networking notes\n\nA reasonably long paragraph about TCP sockets, congestion \
+             control, and how packets traverse a network so the row survives curation. More text \
+             here to be safe about length thresholds during the build's curation stage.\n").unwrap();
+        std::fs::write(root.join("kirby.toml"),
+            "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
+
+        run_build(&root).await.unwrap();
+
+        let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        assert!(cat.lines().any(|l| l.contains("\"source\":\"notes\"") && l.contains("alpha.md")),
+            "the files-source doc must appear in the catalog: {cat}");
+        // Reporting-only: building the catalog must not create a retrieval index.
+        assert!(!root.join("data/index/chunks.jsonl").exists(),
+            "build must not write a retrieval index");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
