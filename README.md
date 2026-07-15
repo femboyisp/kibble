@@ -51,7 +51,7 @@ kirby ask "<q>" [--k N] [--web]  # grounded, cited RAG answer over the index (ag
 kirby cluster [--k N] [--json]  # topic-cluster the dataset rows (embeddings) → data/clusters.json
 kirby serve                 # run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN
 kirby caps install <path|url>  # inhale a source's skills into the capability registry (also: scan/list/remove)
-kirby bench [--strict]      # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI
+kirby bench [--strict] [--stream]  # benchmark a served model (OpenAI-compatible endpoint); score + latency; gate CI (--stream: live research output to stderr)
 kirby soul build            # compile soul.toml → serving artifacts (chat template, gen config, tools, manifest)
 kirby mcp                   # stdio MCP server — expose build/eval/bench/soul/caps as tools for an agent/harness
 ```

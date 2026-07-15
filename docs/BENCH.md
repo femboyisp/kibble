@@ -1,8 +1,10 @@
 # Model benchmarks (`kirby bench`)
 
-`kirby bench [--strict]` runs a served model (OpenAI-compatible endpoint) against the configured
-benchmark suite, scoring quality + latency and writing `bench/report/{report.json,report.md}`.
-`--strict` exits nonzero on FAIL so CI can gate a model.
+`kirby bench [--strict] [--stream]` runs a served model (OpenAI-compatible endpoint) against the
+configured benchmark suite, scoring quality + latency and writing `bench/report/{report.json,report.md}`.
+`--strict` exits nonzero on FAIL so CI can gate a model; `--stream` streams the model's output to
+**stderr** during `method="research"` runs for live visibility (research-only; scoring and the stdout
+table are byte-identical with or without the flag).
 
 ## Config
 
