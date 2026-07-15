@@ -101,10 +101,18 @@ pub fn classify_with_fallback(doc: &Document, taxonomy: &Taxonomy, overrides: &O
         s.push_str(&body.to_lowercase());
         s
     };
-    for (topic, def) in &taxonomy.topics {
-        if def.keywords.iter().any(|k| hay.contains(&k.to_lowercase())) && !topics.contains(topic) {
-            topics.push(topic.clone());
-        }
+    // Sorted so keyword-matched topics land in a deterministic order (taxonomy.topics is a HashMap).
+    let mut matched: Vec<&String> = taxonomy
+        .topics
+        .iter()
+        .filter(|(topic, def)| {
+            def.keywords.iter().any(|k| hay.contains(&k.to_lowercase())) && !topics.contains(*topic)
+        })
+        .map(|(topic, _)| topic)
+        .collect();
+    matched.sort();
+    for topic in matched {
+        topics.push(topic.clone());
     }
 
     let mut lora_bucket = lora_bucket_for(&role);
