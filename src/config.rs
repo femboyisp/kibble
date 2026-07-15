@@ -536,7 +536,6 @@ pub struct ClusterConfig {
     #[serde(default)] pub rebalance: bool,
     #[serde(default = "d_rebalance_share")] pub max_topic_share: f64,
     #[serde(default)] pub llm_labels: bool,
-    #[allow(dead_code)]
     #[serde(default = "d_min_cluster_size")] pub min_cluster_size: usize,
 }
 impl Default for ClusterConfig {
