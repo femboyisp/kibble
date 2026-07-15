@@ -315,7 +315,8 @@ query. Citations are tagged **`[local]`** vs **`[web]`** in the `Sources:` list 
 
 Answers **stream token-by-token** in a terminal as the model generates them (`[ask].stream`,
 default on; `--no-stream` to disable, `--stream` to force it) — piped output and `--json` always
-buffer instead.
+buffer instead. **`--json --stream` streams NDJSON events** for programmatic consumers (search/token
+events → terminal answer/notfound event; no TTY required).
 
 Key comes from `ASK_API_KEY` / `OPENAI_API_KEY` (env only). No new crate dep; deterministic
 offline tests via a scripted-chat seam and localhost mocks for web mode. See `docs/ASK.md` for the

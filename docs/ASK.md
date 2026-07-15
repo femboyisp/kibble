@@ -231,9 +231,65 @@ deltas (forwarded live to the terminal) and tool-call deltas, and returns the sa
 `(Option<String>, Vec<ToolCall>)` shape as the non-streaming `chat_turn` — so the tool-call loop,
 citation parsing, and `NOTFOUND` classification are all unchanged.
 
+### Streaming `--json` (NDJSON events)
+
+`--json --stream` emits the answer as **newline-delimited JSON events**, making it possible for
+programmatic consumers to stream an agentic RAG answer without requiring a TTY. This is distinct
+from `--json` alone, which always buffers the full answer into a single object (backward
+compatible — `[ask].stream` does not auto-stream JSON, so scripts piping `kirby ask --json` get
+one parseable object for easy handling).
+
+**Events:**
+
+- `{"type":"search","query":"…","kind":"corpus"|"web"|"fetch"}` — emitted once per tool call
+  (corpus search, web search, or page fetch). The `query` for fetch is the URL being fetched.
+- `{"type":"token","text":"…"}` — emitted as the model generates each token.
+- Terminal event: either `{"type":"answer",…}` (same fields as the buffered `--json` object:
+  `answer`, `grounded`, `sources`, `retrieved`, `searches`) or `{"type":"notfound","searches":N}`.
+
+Consumers should ignore unknown `type` values for forward compatibility. A mid-stream error
+propagates with a non-zero exit code — no partial `answer` event is emitted. `--chance` /
+general-knowledge answers stream tokens then emit a terminal `answer` event with `grounded:false`.
+
+**Example transcript:**
+
+```
+$ kirby ask "how does exponential backoff work" --json --stream
+{"type":"search","query":"retry backoff strategy","kind":"corpus"}
+{"type":"token","text":"Exponential"}
+{"type":"token","text":" backoff"}
+{"type":"token","text":" increases"}
+{"type":"token","text":" the delay"}
+{"type":"token","text":" between"}
+{"type":"token","text":" retries"}
+{"type":"token","text":","}
+{"type":"token","text":" doubling"}
+{"type":"token","text":" it"}
+{"type":"token","text":" each"}
+{"type":"token","text":" time"}
+{"type":"token","text":" [1]"}
+{"type":"token","text":"."}
+{"type":"answer","answer":"Exponential backoff increases the delay between retries, doubling it each time [1].","grounded":true,"sources":[{"n":1,"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"retrieved":[{"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"searches":1}
+```
+
+Compare to `kirby ask --json` (buffered):
+
+```json
+{
+  "answer": "Exponential backoff increases the delay between retries, doubling it each time [1].",
+  "grounded": true,
+  "sources": [
+    { "n": 1, "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 }
+  ],
+  "retrieved": [
+    { "kind": "local", "source": "src/net.rs", "title": "retry backoff implementation", "score": 0.041 }
+  ],
+  "searches": 1
+}
+```
+
 **Follow-ups (tracked, not yet done):** streaming isn't wired into `kirby bench`'s latency
-measurements yet (#21), and `--json` output doesn't stream incrementally even under a TTY — it
-always buffers (#22).
+measurements yet (#21).
 
 ## Web-augmented answers
 
