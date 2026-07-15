@@ -60,7 +60,6 @@ impl Default for CurateConfig {
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]
-#[allow(dead_code)]
 pub struct ClassifyConfig {
     /// Opt-in: discover hierarchical document topics during build (needs embed + [ask] LLM).
     #[serde(default)] pub enabled: bool,
@@ -600,7 +599,6 @@ pub struct KirbyConfig {
     #[serde(default)]
     pub cluster: ClusterConfig,
     #[serde(default)]
-    #[allow(dead_code)]
     pub classify: ClassifyConfig,
 }
 
