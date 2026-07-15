@@ -5,6 +5,17 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## `kirby train` — run the trainer against the tune package (Tune B)
+
+- **`kirby train`** runs the user-configured `[train].command` (an argv list, no shell) against the
+  `kirby tune` package: it validates the package (`config.yaml` + at least one `sprint/<phase>/
+  train.jsonl`), substitutes placeholders (`{config}`/`{out_dir}`/`{sprint_dir}`/`{model}` → absolute
+  paths; unknown token = error), then spawns the command with `cwd` defaulting to `[tune].out`,
+  streaming its output and propagating its exit code. `--dry-run` prints the resolved command and
+  runs nothing; `-- <extra>` appends substituted args. Backend-agnostic — worked examples for
+  unsloth/Kaggle, MLX, and generic commands in `docs/TRAIN.md`, which also carries the **Tune C
+  runbook** (upload → train → download adapter → `kirby bench` the tuned model). No new dependency.
+
 ## Dogfood cleanups (#43)
 
 - **`build` counts all sources' documents:** `stats.total_documents` and `documents_by_source` now
