@@ -122,6 +122,7 @@ async fn chat_complete(
 async fn run_research_case(
     client: &reqwest::Client, base_url: &str, model: &str, key: &str, temperature: f64, max_tokens: usize,
     search: &crate::config::BenchSearchConfig, prompt: &str, max_turns: usize, fetch_bytes: u64, fetch_chars: usize,
+    stream: bool,
 ) -> std::io::Result<(String, u128, u128, usize, usize)> {
     let tools = web_tools();
     let mut messages = vec![serde_json::json!({"role":"user","content":prompt})];
@@ -129,8 +130,19 @@ async fn run_research_case(
     let wall = std::time::Instant::now();
     let mut answer = String::new();
     for turn in 0..max_turns {
-        let (content, calls, _tok, ms) = chat_turn(client, base_url, model, key, &messages, Some(&tools), temperature, max_tokens).await?;
-        model_ms += ms;
+        let (content, calls) = if stream {
+            let t = std::time::Instant::now();
+            let out = crate::llm::chat_turn_stream(
+                client, base_url, model, key, &messages, Some(&tools), temperature, max_tokens,
+                |piece| { eprint!("{piece}"); },
+            ).await?;
+            model_ms += t.elapsed().as_millis();
+            out
+        } else {
+            let (content, calls, _tok, ms) = chat_turn(client, base_url, model, key, &messages, Some(&tools), temperature, max_tokens).await?;
+            model_ms += ms;
+            (content, calls)
+        };
         if calls.is_empty() {
             answer = content.unwrap_or_default();
             return Ok((answer, model_ms, wall.elapsed().as_millis(), turn + 1, n_tool_calls));
@@ -152,7 +164,7 @@ async fn run_research_case(
     Ok((answer, model_ms, wall.elapsed().as_millis(), max_turns, n_tool_calls))
 }
 
-pub async fn run_bench(repo_root: &Path, _strict: bool) -> std::io::Result<BenchReport> {
+pub async fn run_bench(repo_root: &Path, _strict: bool, stream: bool) -> std::io::Result<BenchReport> {
     let cfg = load_config(&repo_root.join("kirby.toml"));
     let bench: BenchConfig = cfg.bench.ok_or_else(|| std::io::Error::new(
         std::io::ErrorKind::InvalidInput, "no [bench] table in kirby.toml"))?;
@@ -175,9 +187,10 @@ pub async fn run_bench(repo_root: &Path, _strict: bool) -> std::io::Result<Bench
             if b.method == "research" {
                 let search = bench.search.as_ref().ok_or_else(|| std::io::Error::new(
                     std::io::ErrorKind::InvalidInput, format!("benchmark '{}' is method=research but no [bench.search]", b.name)))?;
+                if stream { eprintln!("\n── {} ──", b.name); }
                 let res = run_research_case(&client, &bench.model.base_url, &bench.model.model, &model_key,
                     bench.model.temperature, bench.model.max_tokens, search, &c.prompt,
-                    b.max_turns.unwrap_or(4), b.fetch_bytes.unwrap_or(2_000_000), b.fetch_chars.unwrap_or(4000)).await;
+                    b.max_turns.unwrap_or(4), b.fetch_bytes.unwrap_or(2_000_000), b.fetch_chars.unwrap_or(4000), stream).await;
                 match res {
                     Ok((answer, model_ms, wall_ms, turns, calls)) => {
                         ms_sum += model_ms as f64;
@@ -329,17 +342,22 @@ mod tests {
         let base = mock_openai("Paris is the capital.", 4);
         std::fs::write(root.join("kirby.toml"), format!(
             "[bench]\n[bench.model]\nbase_url=\"{base}\"\nmodel=\"m\"\n[[bench.benchmark]]\nname=\"qa\"\npath=\"benchmarks/qa.jsonl\"\nmethod=\"contains\"\nthreshold=0.5\n")).unwrap();
-        let rep = run_bench(&root, false).await.unwrap();
+        let rep = run_bench(&root, false, false).await.unwrap();
         assert_eq!(rep.benchmarks.len(), 1);
         assert!((rep.benchmarks[0].score - 1.0).abs() < 1e-9);
         assert!(rep.benchmarks[0].ok && rep.overall);
         assert!(root.join("bench/report/report.json").is_file());
 
+        // --stream must not change scoring (it only affects the research method's live output).
+        let streamed = run_bench(&root, false, true).await.unwrap();
+        assert_eq!(streamed.benchmarks[0].score, rep.benchmarks[0].score);
+        assert_eq!(streamed.quality_score, rep.quality_score);
+
         // now a threshold that fails: model answers wrong
         let base2 = mock_openai("London.", 4);
         std::fs::write(root.join("kirby.toml"), format!(
             "[bench]\n[bench.model]\nbase_url=\"{base2}\"\nmodel=\"m\"\n[[bench.benchmark]]\nname=\"qa\"\npath=\"benchmarks/qa.jsonl\"\nmethod=\"contains\"\nthreshold=0.5\n")).unwrap();
-        let rep2 = run_bench(&root, false).await.unwrap();
+        let rep2 = run_bench(&root, false, false).await.unwrap();
         assert!(!rep2.benchmarks[0].ok && !rep2.overall);
     }
 
@@ -406,7 +424,7 @@ mod tests {
         let search_base = { let a = mock_seq(vec![sx_body]); a.trim_end_matches("/v1").to_string() };
         std::fs::write(root.join("kirby.toml"), format!(
             "[bench]\n[bench.model]\nbase_url=\"{model_base}\"\nmodel=\"m\"\n[bench.search]\nbase_url=\"{search_base}\"\nallow_hosts=[\"127.0.0.1\"]\n[[bench.benchmark]]\nname=\"r\"\npath=\"benchmarks/r.jsonl\"\nmethod=\"research\"\nscorer=\"contains\"\nthreshold=0.5\nmax_turns=4\n")).unwrap();
-        let rep = run_bench(&root, false).await.unwrap();
+        let rep = run_bench(&root, false, false).await.unwrap();
         assert_eq!(rep.benchmarks.len(), 1);
         assert!((rep.benchmarks[0].score - 1.0).abs() < 1e-9, "final answer contains Paris → pass");
         assert_eq!(rep.benchmarks[0].mean_tool_calls, Some(1.0));

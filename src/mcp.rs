@@ -27,7 +27,7 @@ async fn call_tool(repo_root: &Path, name: &str, args: &Value) -> Result<String,
             serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())
         }
         "bench" => {
-            let rep = crate::bench::run_bench(&dir("path"), b("strict")).await.map_err(|e| e.to_string())?;
+            let rep = crate::bench::run_bench(&dir("path"), b("strict"), false).await.map_err(|e| e.to_string())?;
             serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())
         }
         "soul_build" => {

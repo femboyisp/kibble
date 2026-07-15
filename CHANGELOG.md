@@ -5,6 +5,16 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## `bench --stream` — live research output
+
+- **`kirby bench --stream`** streams the model's output to **stderr** during `method="research"`
+  benchmark runs, for live visibility. Research-only (non-research methods are single-shot and
+  unaffected); **the scored answer, score, `--strict` gate, and the printed results table are
+  byte-identical** with or without the flag — only live stderr output is added (the streamed
+  turn's latency is measured locally, same as buffered; `report.json`'s wall/latency fields vary
+  run-to-run either
+  way). Opt-in, default off. Reuses `llm::chat_turn_stream`; no new dependency (#21).
+
 ## `ask --json --stream` — NDJSON event streaming
 
 - **`kirby ask --json --stream`** now streams the answer as newline-delimited JSON events —
