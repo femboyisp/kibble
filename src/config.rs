@@ -526,6 +526,7 @@ pub struct TuneConfig {
 fn d_cluster_k() -> usize { 12 }
 fn d_cluster_out() -> String { "data/clusters.json".into() }
 fn d_rebalance_share() -> f64 { 0.35 }
+fn d_min_cluster_size() -> usize { 2 }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct ClusterConfig {
@@ -535,10 +536,11 @@ pub struct ClusterConfig {
     #[serde(default)] pub rebalance: bool,
     #[serde(default = "d_rebalance_share")] pub max_topic_share: f64,
     #[serde(default)] pub llm_labels: bool,
+    #[serde(default = "d_min_cluster_size")] pub min_cluster_size: usize,
 }
 impl Default for ClusterConfig {
     fn default() -> Self {
-        ClusterConfig { k: d_cluster_k(), enabled: true, out: d_cluster_out(), rebalance: false, max_topic_share: d_rebalance_share(), llm_labels: false }
+        ClusterConfig { k: d_cluster_k(), enabled: true, out: d_cluster_out(), rebalance: false, max_topic_share: d_rebalance_share(), llm_labels: false, min_cluster_size: d_min_cluster_size() }
     }
 }
 
@@ -996,6 +998,13 @@ threshold = 0.7
         assert!(!ClusterConfig::default().llm_labels);
         let cfg: KirbyConfig = toml::from_str("[cluster]\nllm_labels = true\n").unwrap();
         assert!(cfg.cluster.llm_labels);
+    }
+
+    #[test]
+    fn cluster_min_cluster_size_default_and_override() {
+        assert_eq!(ClusterConfig::default().min_cluster_size, 2);
+        let cfg: KirbyConfig = toml::from_str("[cluster]\nmin_cluster_size = 0\n").unwrap();
+        assert_eq!(cfg.cluster.min_cluster_size, 0);
     }
 
     #[test]

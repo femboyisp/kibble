@@ -5,6 +5,18 @@ and structure it, and turn it into clean datasets and knowledge bases at scale (
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
 
+## Dogfood cleanups (#43)
+
+- **`build` counts all sources' documents:** `stats.total_documents` and `documents_by_source` now
+  count distinct input documents across `data/raw` **and** every `[[source]]` (Files/Dataset/Codebase/
+  Web/Blog) — previously they counted only the `data/raw` pile, so a `[[source]]`-only build reported
+  `0 docs`.
+- **`cluster` guards degenerate tiny topics:** `[cluster].min_cluster_size` (default `2`) merges any
+  cluster *smaller than* the threshold into its nearest neighbor after k-means (deterministic; `0`/`1`
+  = off), so a too-high `k` no longer leaves singleton topics (raise the threshold to also fold larger
+  runts — e.g. `3` merges size-1/2 clusters). The post-merge topic count can be lower than `k`. No new
+  dependency.
+
 ## `bench --stream` — live research output
 
 - **`kirby bench --stream`** streams the model's output to **stderr** during `method="research"`

@@ -57,7 +57,7 @@ pub async fn rebalance_inline(repo_root: &Path, train_answers: &[String]) -> std
     if vecs.is_empty() {
         return Ok(None);
     }
-    let c = crate::cluster::cluster_from(train_answers, &vecs, cfg.cluster.k, &cfg.understand.embed.model);
+    let c = crate::cluster::cluster_from(train_answers, &vecs, cfg.cluster.k, &cfg.understand.embed.model, cfg.cluster.min_cluster_size);
     let assign = crate::cluster::assign_topics(&c.centroids, &vecs);
     let sims: Vec<f32> = assign.iter().enumerate()
         .map(|(i, &t)| crate::vectors::cosine(&vecs[i], &c.centroids[t]))
@@ -129,7 +129,7 @@ mod tests {
             vec![1.0, 0.0], vec![0.98, 0.02], vec![0.95, 0.05], vec![0.9, 0.1], vec![0.85, 0.15],
             vec![0.0, 1.0], vec![0.05, 0.95],
         ];
-        let c = crate::cluster::cluster_from(&answers, &vecs, 2, "m");
+        let c = crate::cluster::cluster_from(&answers, &vecs, 2, "m", 0);
         let assign = crate::cluster::assign_topics(&c.centroids, &vecs);
         let sims: Vec<f32> = assign.iter().enumerate()
             .map(|(i, &t)| crate::vectors::cosine(&vecs[i], &c.centroids[t])).collect();

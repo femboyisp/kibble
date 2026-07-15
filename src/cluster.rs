@@ -225,10 +225,56 @@ pub struct ClusterResult {
     pub samples: Vec<String>,
 }
 
+/// Merge clusters smaller than `min_size` into their nearest surviving centroid.
+/// `min_size <= 1` → unchanged. Unchanged also when no cluster reaches `min_size`
+/// or when every cluster already does. Deterministic: nearest by cosine (lowest-index
+/// tie-break via `assign_topics`), survivors recomputed as renormalized means, and
+/// clusters reindexed to `0..survivors`.
+fn merge_small_clusters(assign: &[usize], centroids: &[Vec<f32>], vecs: &[Vec<f32>], min_size: usize) -> (Vec<usize>, Vec<Vec<f32>>) {
+    if min_size <= 1 {
+        return (assign.to_vec(), centroids.to_vec());
+    }
+    let k = centroids.len();
+    let mut counts = vec![0usize; k];
+    for &c in assign {
+        if c < k { counts[c] += 1; }
+    }
+    let survivors: Vec<usize> = (0..k).filter(|&c| counts[c] >= min_size).collect();
+    if survivors.is_empty() || survivors.len() == k {
+        return (assign.to_vec(), centroids.to_vec());
+    }
+    let surviving_centroids: Vec<Vec<f32>> = survivors.iter().map(|&c| centroids[c].clone()).collect();
+    let new_assign = assign_topics(&surviving_centroids, vecs);
+    let dim = surviving_centroids[0].len();
+    let mut sums = vec![vec![0f32; dim]; survivors.len()];
+    let mut newcounts = vec![0usize; survivors.len()];
+    for (i, &c) in new_assign.iter().enumerate() {
+        for d in 0..dim { sums[c][d] += vecs[i][d]; }
+        newcounts[c] += 1;
+    }
+    let mut out_centroids = Vec::with_capacity(survivors.len());
+    for c in 0..survivors.len() {
+        if newcounts[c] > 0 {
+            for s in &mut sums[c] { *s /= newcounts[c] as f32; }
+            normalize(&mut sums[c]);
+            out_centroids.push(std::mem::take(&mut sums[c]));
+        } else {
+            // A survivor keeps all its own members after reassignment (dropping non-surviving
+            // rivals can only add members, never remove them), so this is unreachable when k-means
+            // converged. It guards the rare stale-assignment case (k-means hit MAX_ITERS): keep the
+            // pre-merge centroid rather than emitting a zero vector.
+            out_centroids.push(surviving_centroids[c].clone());
+        }
+    }
+    (new_assign, out_centroids)
+}
+
 /// Pure clustering core: k-means + labels + sizes/samples. `k` is the requested
-/// count; the result's `k` is the actual cluster count (clamped by `kmeans`).
-pub fn cluster_from(texts: &[String], vecs: &[Vec<f32>], k: usize, model: &str) -> ClusterResult {
+/// count; the result's `k` is the actual cluster count (clamped by `kmeans`,
+/// then by `merge_small_clusters`).
+pub fn cluster_from(texts: &[String], vecs: &[Vec<f32>], k: usize, model: &str, min_cluster_size: usize) -> ClusterResult {
     let (assign, centroids) = kmeans(vecs, k);
+    let (assign, centroids) = merge_small_clusters(&assign, &centroids, vecs, min_cluster_size);
     let kk = centroids.len();
     let labels = label_clusters(texts, &assign, kk);
     let mut sizes = vec![0usize; kk];
@@ -333,7 +379,7 @@ pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io
         }
     };
 
-    let mut result = cluster_from(&answers, &vecs, k, &embed.model);
+    let mut result = cluster_from(&answers, &vecs, k, &embed.model, cfg.cluster.min_cluster_size);
     apply_llm_labels(&cfg, &mut result).await;
     write_clusters(repo_root, &cfg.cluster.out, &result)?;
     Ok(Some(result))
@@ -372,13 +418,43 @@ mod tests {
             vec![1.0, 0.0], vec![0.95, 0.05],
             vec![0.0, 1.0], vec![0.05, 0.95],
         ];
-        let r = cluster_from(&texts, &vecs, 2, "m");
+        let r = cluster_from(&texts, &vecs, 2, "m", 0);
         assert_eq!(r.k, 2);
         assert_eq!(r.model, "m");
         assert_eq!(r.centroids.len(), 2);
         assert_eq!(r.labels.len(), 2);
         assert_eq!(r.sizes.iter().sum::<usize>(), 4);
         assert_eq!(r.samples.len(), 2);
+    }
+
+    #[test]
+    fn merge_small_clusters_folds_singleton() {
+        // 3 vectors near [1,0] + 1 near [0,1]; kmeans(k=2) → a size-3 and a size-1 cluster.
+        let vecs = vec![vec![1.0, 0.0], vec![0.95, 0.05], vec![0.9, 0.1], vec![0.0, 1.0]];
+        let (assign, centroids) = kmeans(&vecs, 2);
+        let (m_assign, m_cents) = merge_small_clusters(&assign, &centroids, &vecs, 2);
+        assert_eq!(m_cents.len(), 1, "the singleton is merged into the surviving cluster");
+        assert!(m_assign.iter().all(|&c| c == 0), "all vectors reassigned to the sole survivor");
+    }
+
+    #[test]
+    fn merge_small_clusters_noop_cases() {
+        let vecs = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let (assign, cents) = kmeans(&vecs, 2);
+        // min_size <= 1 → unchanged
+        assert_eq!(merge_small_clusters(&assign, &cents, &vecs, 1), (assign.clone(), cents.clone()));
+        // all clusters tiny (both size 1, min_size 2 → no survivors) → unchanged
+        assert_eq!(merge_small_clusters(&assign, &cents, &vecs, 2), (assign, cents));
+    }
+
+    #[test]
+    fn cluster_from_merges_when_min_size_set() {
+        let texts: Vec<String> = (0..4).map(|i| format!("doc {i}")).collect();
+        let vecs = vec![vec![1.0, 0.0], vec![0.95, 0.05], vec![0.9, 0.1], vec![0.0, 1.0]];
+        let merged = cluster_from(&texts, &vecs, 2, "m", 2);
+        assert_eq!(merged.k, 1, "the size-1 topic is merged away");
+        let unmerged = cluster_from(&texts, &vecs, 2, "m", 0);
+        assert_eq!(unmerged.k, 2, "min_size 0 → no merge (today's behavior)");
     }
 
     #[test]
