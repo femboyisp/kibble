@@ -1,4 +1,4 @@
-use crate::catalog::{classify, load_overrides, load_taxonomy, CatalogEntry};
+use crate::catalog::{classify, classify_with_fallback, load_overrides, load_taxonomy, CatalogEntry};
 use crate::codebase::scan_codebase;
 use crate::clean::clean_text;
 use crate::config::{detect_type, load_config, SourceType};
@@ -341,6 +341,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 let load = load_dataset_rows(&resolved_source)
                     .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
                 source_meta.push((source.source_name(), load.resolved_path.display().to_string(), load.skipped));
+                entries.extend(synth_entries_from_rows(&load.rows, &source.source_name(), None, &taxonomy, &overrides));
                 let raw = source.preserve_code.unwrap_or(false);
                 for (id, row) in load.rows {
                     all_rows.push(RowWithMeta { row, doc_id: id, source: source.source_name(), raw });
@@ -366,6 +367,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 let load = scan_codebase(source, &scan_dir)
                     .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
                 source_meta.push((source.source_name(), scan_dir.display().to_string(), 0));
+                entries.extend(synth_entries_from_rows(&load.rows, &source.source_name(), Some("code"), &taxonomy, &overrides));
                 for (id, row) in load.rows {
                     all_rows.push(RowWithMeta { row, doc_id: id, source: source.source_name(), raw: true });
                 }
@@ -595,6 +597,46 @@ fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()
     });
     std::fs::write(cat_dir.join("summary.json"), serde_json::to_string_pretty(&summary)?)?;
     Ok(())
+}
+
+/// Group `(doc_id, Row)` pairs by doc_id (first-seen order) and classify one synthetic
+/// Document per doc_id (title = doc_id; text = the rows' non-`system` message contents,
+/// joined by `\n`). `fallback_role` is the role used when the taxonomy has no source_default
+/// for `source` (see `catalog::classify_with_fallback`).
+fn synth_entries_from_rows(
+    rows: &[(String, Row)],
+    source: &str,
+    fallback_role: Option<&str>,
+    taxonomy: &crate::catalog::Taxonomy,
+    overrides: &crate::catalog::Overrides,
+) -> Vec<CatalogEntry> {
+    let mut order: Vec<String> = Vec::new();
+    let mut texts: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (doc_id, row) in rows {
+        let text = texts.entry(doc_id.clone()).or_insert_with(|| {
+            order.push(doc_id.clone());
+            String::new()
+        });
+        for m in &row.messages {
+            if m.role == "system" { continue; }
+            if !text.is_empty() { text.push('\n'); }
+            text.push_str(&m.content);
+        }
+    }
+    order
+        .into_iter()
+        .map(|doc_id| {
+            let text = texts.remove(&doc_id).unwrap_or_default();
+            let doc = crate::corpus::Document {
+                doc_id: doc_id.clone(),
+                text,
+                source: source.to_string(),
+                title: doc_id,
+                is_reference: false,
+            };
+            classify_with_fallback(&doc, taxonomy, overrides, fallback_role)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1299,5 +1341,50 @@ name = \"repo\"
         assert_eq!(t.clean.len(), 2);
         assert_eq!(t.raw_sources, vec!["d".to_string()]);
         assert_eq!(t.raw.len(), 1);
+    }
+
+    #[test]
+    fn synth_entries_group_and_classify() {
+        use super::{synth_entries_from_rows, Msg, Row};
+        let rows = vec![
+            ("d1".to_string(), Row { messages: vec![
+                Msg { role: "system".into(), content: "SYS".into() },
+                Msg { role: "user".into(), content: "q1".into() },
+                Msg { role: "assistant".into(), content: "a1".into() }] }),
+            ("d1".to_string(), Row { messages: vec![
+                Msg { role: "assistant".into(), content: "a2".into() }] }),
+            ("d2".to_string(), Row { messages: vec![
+                Msg { role: "assistant".into(), content: "b1".into() }] }),
+        ];
+        let tax = crate::catalog::load_taxonomy(std::path::Path::new("/nonexistent-kirby-tax"));
+        let ov = crate::catalog::Overrides::default();
+        let entries = synth_entries_from_rows(&rows, "ds", None, &tax, &ov);
+        assert_eq!(entries.len(), 2, "one entry per distinct doc_id");
+        assert_eq!(entries[0].doc_id, "d1");   // first-seen order
+        assert_eq!(entries[0].source, "ds");
+        assert_eq!(entries[0].chars, "q1\na1\na2".chars().count(), "system excluded, contents joined");
+        // fallback role applies when the taxonomy has no source_default for this source
+        let code = synth_entries_from_rows(&rows, "cb", Some("code"), &tax, &ov);
+        assert_eq!(code[0].role, "code");
+    }
+
+    #[tokio::test]
+    async fn run_build_catalogs_dataset_source() {
+        use super::run_build;
+        let root = std::env::temp_dir().join(format!("kirby_cat_ds_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/catalog")).unwrap();
+        std::fs::write(root.join("ext.jsonl"),
+            "{\"id\":\"a\",\"messages\":[{\"role\":\"user\",\"content\":\"q1\"},{\"role\":\"assistant\",\"content\":\"a distinct first answer with enough words to survive curation here\"}]}\n\
+             {\"id\":\"b\",\"messages\":[{\"role\":\"user\",\"content\":\"q2\"},{\"role\":\"assistant\",\"content\":\"a distinct second answer with enough words to survive curation here\"}]}\n").unwrap();
+        std::fs::write(root.join("kirby.toml"),
+            "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n").unwrap();
+
+        run_build(&root).await.unwrap();
+
+        let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        let n = cat.lines().filter(|l| l.contains("\"source\":\"ext\"")).count();
+        assert!(n >= 2, "each dataset doc_id is cataloged (got {n}): {cat}");
+        std::fs::remove_dir_all(&root).ok();
     }
 }

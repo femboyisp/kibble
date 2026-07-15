@@ -78,10 +78,17 @@ pub fn load_overrides(path: &Path) -> Overrides {
         .unwrap_or_default()
 }
 
+/// Classify `doc`, using `fallback_role` as the role when the taxonomy has no source_default
+/// for `doc.source` (per-doc overrides and source_defaults still take precedence).
 pub fn classify(doc: &Document, taxonomy: &Taxonomy, overrides: &Overrides) -> CatalogEntry {
+    classify_with_fallback(doc, taxonomy, overrides, None)
+}
+
+pub fn classify_with_fallback(doc: &Document, taxonomy: &Taxonomy, overrides: &Overrides, fallback_role: Option<&str>) -> CatalogEntry {
     let default = taxonomy.source_defaults.get(&doc.source);
     let mut role = default
         .map(|d| d.role.clone())
+        .or_else(|| fallback_role.map(|r| r.to_string()))
         .unwrap_or_else(|| if doc.is_reference { "reference".to_string() } else { "style".to_string() });
     let mut topics: Vec<String> = default.map(|d| d.topics.clone()).unwrap_or_default();
 
