@@ -1,6 +1,6 @@
 use crate::catalog::{classify, classify_with_fallback, load_overrides, load_taxonomy, CatalogEntry};
 use crate::codebase::scan_codebase;
-use crate::clean::clean_text;
+pub(crate) use crate::clean::clean_text;
 use crate::config::{detect_type, load_config, SourceType};
 use crate::corpus::{load_raw_docs, Document};
 use crate::dataset::load_dataset_rows;
@@ -186,7 +186,7 @@ fn norm_answer(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-fn last_content<'a>(row: &'a Row, role: &str) -> &'a str {
+pub(crate) fn last_content<'a>(row: &'a Row, role: &str) -> &'a str {
     row.messages.iter().rev().find(|m| m.role == role).map(|m| m.content.as_str()).unwrap_or("")
 }
 
@@ -534,6 +534,9 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     // Catalog documents.jsonl + summary.json.
     let cat_dir = data_root.join("catalog");
     std::fs::create_dir_all(&cat_dir)?;
+    if cfg.classify.enabled {
+        crate::classify::apply_auto_topics(&cfg, repo_root, &cat_dir, &curated, inline_clusters.as_ref(), &mut entries).await?;
+    }
     write_catalog(&cat_dir, &entries)?;
 
     // stats.json.
@@ -1456,6 +1459,42 @@ name = \"repo\"
         let lines = cat.lines().filter(|l| !l.trim().is_empty()).count();
         // Sanity check for THIS fixture (every doc yields >=1 row, no id collisions) — not a contract.
         assert_eq!(lines, stats.total_documents, "catalog covers exactly the counted documents here");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn classify_disabled_leaves_catalog_byte_identical() {
+        use super::run_build;
+        let root = std::env::temp_dir().join(format!("kirby_classify_off_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/catalog")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a.md"),
+            "A paragraph long enough to survive curation about networking, sockets, and packets on a busy link with plenty of words here.\n").unwrap();
+        std::fs::write(root.join("kirby.toml"),
+            "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
+        run_build(&root).await.unwrap();
+        let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        assert!(!cat.contains("auto_topic"), "classify off → no auto_topic keys");
+        assert!(!root.join("data/catalog/topics.json").exists(), "classify off → no topics.json");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn classify_failsoft_without_embed_backend() {
+        use super::run_build;
+        let root = std::env::temp_dir().join(format!("kirby_classify_failsoft_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/catalog")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a.md"),
+            "A paragraph long enough to survive curation about networking, sockets, and packets on a busy link with plenty of words here.\n").unwrap();
+        // classify enabled but no embed backend ([understand.embed].base_url empty) → fail-soft.
+        std::fs::write(root.join("kirby.toml"),
+            "[classify]\nenabled = true\n[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
+        run_build(&root).await.unwrap();   // must not panic / error
+        let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
+        assert!(!cat.contains("auto_topic"), "no embed backend → fail-soft, no auto_topic");
         std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -215,11 +215,8 @@ pub async fn apply_llm_labels(cfg: &crate::config::KirbyConfig, result: &mut Clu
 }
 
 /// Separator between hierarchy levels in an auto-topic path (U+203A with spaces).
-// TODO(Task 5): drop #[allow(dead_code)] once a caller wires this up.
-#[allow(dead_code)]
 pub const HIERARCHICAL_SEPARATOR: &str = " › ";
 
-#[allow(dead_code)]
 fn build_hier_label_prompt(labels: &[String], samples: &[String]) -> String {
     let mut p = format!(
         "Name each dataset topic below as a hierarchical category path from broad to specific, \
@@ -238,8 +235,6 @@ fn build_hier_label_prompt(labels: &[String], samples: &[String]) -> String {
 /// Ask the [ask] LLM for hierarchical category paths (one per cluster), reusing the same
 /// chat + parse path as `apply_llm_labels`. Returns `None` (keep prior labels) on any failure:
 /// no [ask] endpoint, transport error, or unparseable/wrong-count response.
-// TODO(Task 5): drop #[allow(dead_code)] once a caller wires this up.
-#[allow(dead_code)]
 pub async fn hier_labels(cfg: &crate::config::KirbyConfig, term_labels: &[String], samples: &[String]) -> Option<Vec<String>> {
     if cfg.ask.base_url.is_empty() || term_labels.is_empty() {
         return None;
@@ -258,7 +253,7 @@ pub async fn hier_labels(cfg: &crate::config::KirbyConfig, term_labels: &[String
 }
 
 /// The clustering artifact written to `clusters.json`.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct ClusterResult {
     pub k: usize,
     pub model: String,

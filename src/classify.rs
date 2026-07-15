@@ -2,17 +2,18 @@
 //! train answer-cluster space. See docs/CATALOG.md. Opt-in via `[classify].enabled`.
 
 use crate::catalog::CatalogEntry;
+use crate::cluster::ClusterResult;
+use crate::config::KirbyConfig;
 use std::collections::HashMap;
+use std::path::Path;
 
 #[derive(Debug, serde::Serialize, PartialEq)]
-#[allow(dead_code)]
 pub struct TopicSummary {
     pub path: String,
     pub size: usize,
     pub samples: Vec<String>,
 }
 
-#[allow(dead_code)]
 pub fn assign_doc_topics(
     assign: &[usize],
     doc_ids: &[String],
@@ -61,6 +62,80 @@ pub fn assign_doc_topics(
             samples: std::mem::take(&mut samples[c]),
         })
         .collect()
+}
+
+/// Opt-in pass: assign each catalog document a hierarchical auto-topic from the train
+/// answer-cluster space, and write `<cat_dir>/topics.json`. Fail-soft: no embed backend /
+/// embed error / empty centroids → warn and return Ok, leaving `entries` untouched.
+pub async fn apply_auto_topics(
+    cfg: &KirbyConfig,
+    repo_root: &Path,
+    cat_dir: &Path,
+    curated: &crate::build::CuratedSplits,
+    inline_clusters: Option<&ClusterResult>,
+    entries: &mut [CatalogEntry],
+) -> std::io::Result<()> {
+    let embed = &cfg.understand.embed;
+    if embed.base_url.is_empty() {
+        eprintln!("kirby: auto-topics skipped (no embed backend — set [understand.embed].base_url)");
+        return Ok(());
+    }
+    // 1. Collect (answer, doc_id) for every row across splits; record train indices.
+    let mut answers: Vec<String> = Vec::new();
+    let mut doc_ids: Vec<String> = Vec::new();
+    let mut train_idx: Vec<usize> = Vec::new();
+    for (si, split) in [&curated.train, &curated.valid, &curated.test].iter().enumerate() {
+        for (r, id) in split.clean.iter().zip(split.clean_doc_ids.iter()) {
+            if si == 0 { train_idx.push(answers.len()); }
+            answers.push(crate::build::clean_text(crate::build::last_content(r, "assistant")));
+            doc_ids.push(id.clone());
+        }
+        for (r, id) in split.raw.iter().zip(split.raw_doc_ids.iter()) {
+            if si == 0 { train_idx.push(answers.len()); }
+            answers.push(crate::build::last_content(r, "assistant").to_string());
+            doc_ids.push(id.clone());
+        }
+    }
+    if answers.is_empty() {
+        eprintln!("kirby: auto-topics skipped (no rows)");
+        return Ok(());
+    }
+    // 2. Embed once (cached).
+    let store = repo_root.join(&embed.store);
+    let vecs = match crate::embed::EndpointEmbedder::new(embed, cfg.network.proxy.as_deref()) {
+        Ok(e) => match crate::vectors::get_or_embed(&e, &store, &embed.model, &answers, embed.batch_size).await {
+            Ok(v) => v,
+            Err(err) => { eprintln!("kirby: auto-topics skipped (embed failed): {err}"); return Ok(()); }
+        },
+        Err(err) => { eprintln!("kirby: auto-topics skipped (embed init failed): {err}"); return Ok(()); }
+    };
+    // 3. Centroids: reuse rebalance's in-memory clustering, else cluster fresh from train.
+    let cr: ClusterResult = if let Some(c) = inline_clusters {
+        c.clone()
+    } else {
+        let train_answers: Vec<String> = train_idx.iter().map(|&i| answers[i].clone()).collect();
+        let train_vecs: Vec<Vec<f32>> = train_idx.iter().map(|&i| vecs[i].clone()).collect();
+        if train_answers.is_empty() {
+            eprintln!("kirby: auto-topics skipped (no train rows)");
+            return Ok(());
+        }
+        crate::cluster::cluster_from(&train_answers, &train_vecs, cfg.cluster.k, &embed.model, cfg.cluster.min_cluster_size)
+    };
+    if cr.centroids.is_empty() {
+        eprintln!("kirby: auto-topics skipped (no centroids)");
+        return Ok(());
+    }
+    // 4. Hierarchical LLM names (keep term labels on failure).
+    let mut labels = cr.labels.clone();
+    if let Some(names) = crate::cluster::hier_labels(cfg, &cr.labels, &cr.samples).await {
+        labels = names;
+    }
+    // 5. Assign every row to the reused centroids.
+    let assign = crate::cluster::assign_topics(&cr.centroids, &vecs);
+    // 6-7. Majority per doc → set entries; write topics.json.
+    let topics = assign_doc_topics(&assign, &doc_ids, &labels, cr.centroids.len(), entries);
+    std::fs::write(cat_dir.join("topics.json"), serde_json::to_string_pretty(&topics)?)?;
+    Ok(())
 }
 
 #[cfg(test)]
