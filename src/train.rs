@@ -18,6 +18,10 @@ pub fn resolve_train(cfg: &KirbyConfig, repo_root: &Path, extra: &[String]) -> i
              # unsloth (Kaggle):  command = [\"python\", \"scripts/train_kaggle.py\", \"--config\", \"{config}\"]\n  \
              # MLX (local):       command = [\"mlx_lm.lora\", \"--config\", \"{config}\"]"));
     }
+    // Absolutize repo_root so every placeholder path (and the default cwd) is absolute.
+    // Without this a relative root like "." yields relative args that then break once the
+    // child is spawned with current_dir = out_dir (the arg would resolve against the new cwd).
+    let repo_root = abs_root(repo_root)?;
     let tune_out = cfg.tune.as_ref().map(|t| t.out.as_str()).unwrap_or(DEFAULT_TUNE_OUT);
     let out_dir = repo_root.join(tune_out);
     let config_yaml = out_dir.join("config.yaml");
@@ -70,6 +74,19 @@ pub fn run_train(repo_root: &Path, dry_run: bool, extra: &[String]) -> io::Resul
     Ok(())
 }
 
+/// Make `repo_root` absolute without resolving symlinks (so placeholder paths and the
+/// default cwd are absolute regardless of the caller's working directory). An already
+/// absolute path passes through unchanged; `.` maps to the current directory.
+fn abs_root(repo_root: &Path) -> io::Result<PathBuf> {
+    if repo_root.is_absolute() {
+        Ok(repo_root.to_path_buf())
+    } else if repo_root == Path::new(".") {
+        std::env::current_dir()
+    } else {
+        Ok(std::env::current_dir()?.join(repo_root))
+    }
+}
+
 /// True if at least one `sprint/<phase>/train.jsonl` exists under the tune out dir.
 fn sprint_has_phase(out_dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(out_dir.join("sprint")) else { return false; };
@@ -114,6 +131,8 @@ mod tests {
         assert_eq!(argv[5], "m/x");
         assert_eq!(argv[7], root.join("data/tune/sprint").to_string_lossy());
         assert_eq!(argv[9], root.join("data/tune").to_string_lossy());
+        // every substituted path is absolute (the {model} arg at idx 5 is not a path)
+        assert!(Path::new(&argv[3]).is_absolute() && Path::new(&argv[7]).is_absolute() && Path::new(&argv[9]).is_absolute());
         // cwd defaults to the tune out dir
         assert_eq!(cwd, root.join("data/tune"));
         fs::remove_dir_all(&root).ok();
@@ -156,6 +175,17 @@ mod tests {
         let e = resolve_train(&cfg, &root, &[]).unwrap_err().to_string();
         assert!(e.contains("bogus"), "names the bad token: {e}");
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn abs_root_makes_relative_absolute() {
+        let cwd = std::env::current_dir().unwrap();
+        // "." maps to cwd; a relative subpath is joined onto cwd; absolute passes through.
+        assert_eq!(abs_root(Path::new(".")).unwrap(), cwd);
+        let rel = abs_root(Path::new("data/tune")).unwrap();
+        assert!(rel.is_absolute());
+        assert_eq!(rel, cwd.join("data/tune"));
+        assert_eq!(abs_root(&cwd).unwrap(), cwd);
     }
 
     #[test]
