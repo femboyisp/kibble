@@ -13,16 +13,21 @@ document `doc_id`:
 
 - **Files, Web, Blog** — each source builds a `Document` directly (one document per file, per
   fetched page, per blog post), which is classified inline the same way `data/raw` documents are.
-- **Dataset, Codebase** — these sources load pre-chunked training **rows** (possibly many rows per
-  document), not `Document`s. Their rows are grouped by `doc_id` and **synthesized** into one
-  catalog entry per document: the entry's `title` is the `doc_id`, and the text used for
-  keyword/topic classification is the concatenation of the rows' non-`system` message content
-  (`user`/`assistant` turns), in first-seen order.
+- **Dataset, Codebase** — these sources load pre-chunked training **rows**, not `Document`s. Their
+  rows are grouped by `doc_id` and **synthesized** into one catalog entry per distinct `doc_id`: the
+  entry's `title` is the `doc_id`, and the classification text is the concatenation of that group's
+  non-`system` message content (`user`/`assistant` turns), in first-seen order. What a `doc_id`
+  represents differs by source:
+  - **Dataset** rows that share an explicit `id` collapse into one entry (their turns are
+    concatenated) — so one dataset "document" = one entry.
+  - **Codebase** rows are keyed **per chunk** (`name:rel/path#i`, e.g. `mycode:lib.rs#0`), so each
+    chunk is its own `doc_id` and gets its own entry. A file split into N chunks yields N catalog
+    entries, not one. (Collapsing chunks per file is a possible future refinement.)
 
 Each `documents.jsonl` line is a compact JSON object:
 
 ```json
-{"doc_id":"mycode:lib.rs","source":"mycode","title":"mycode:lib.rs","role":"code","topics":[],"lora_bucket":"code","rag":true,"is_reference":false,"chars":88}
+{"doc_id":"mycode:lib.rs#0","source":"mycode","title":"mycode:lib.rs#0","role":"code","topics":[],"lora_bucket":"code","rag":true,"is_reference":false,"chars":88}
 ```
 
 `summary.json` aggregates the same entries:
