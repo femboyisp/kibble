@@ -430,6 +430,43 @@ fn answer_json(answer: &str, grounded: bool, sources: &[Source], retrieved: &[Pa
     })
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum StreamMode { Off, Text, Json }
+
+/// Resolve the output mode from the flags. `--json --stream` → NDJSON events (no TTY needed,
+/// machine consumers pipe); text streaming needs a TTY; `--json` alone or non-stream → buffered.
+#[allow(dead_code)]
+fn resolve_stream_mode(no_stream: bool, stream_flag: bool, cfg_stream: bool, json: bool, is_terminal: bool) -> StreamMode {
+    let want = if no_stream { false } else if stream_flag { true } else { cfg_stream };
+    if json {
+        if want { StreamMode::Json } else { StreamMode::Off }
+    } else if want && is_terminal {
+        StreamMode::Text
+    } else {
+        StreamMode::Off
+    }
+}
+
+#[allow(dead_code)]
+fn token_event(text: &str) -> String {
+    serde_json::json!({ "type": "token", "text": text }).to_string()
+}
+#[allow(dead_code)]
+fn search_event(query: &str, kind: &str) -> String {
+    serde_json::json!({ "type": "search", "query": query, "kind": kind }).to_string()
+}
+#[allow(dead_code)]
+fn notfound_event(searches: usize) -> String {
+    serde_json::json!({ "type": "notfound", "searches": searches }).to_string()
+}
+#[allow(dead_code)]
+fn answer_event(answer: &str, grounded: bool, sources: &[Source], retrieved: &[Passage], searches: usize) -> String {
+    let mut v = answer_json(answer, grounded, sources, retrieved, searches);
+    v["type"] = serde_json::json!("answer");
+    v.to_string()
+}
+
 fn print_answer(out: &Outcome, grounded: bool, json: bool, show_context: bool, searches: usize, streamed: bool) {
     if let Outcome::Answered { answer, sources, retrieved, .. } = out {
         if json {
@@ -800,5 +837,31 @@ mod tests {
         assert_eq!(ret.len(), 1);
         assert_eq!(ret[0]["title"], "t");
         assert_eq!(ret[0]["kind"], "local");
+    }
+
+    #[test]
+    fn resolve_stream_mode_cases() {
+        use StreamMode::*;
+        assert_eq!(resolve_stream_mode(false, true, false, true, false), Json);   // --json --stream, no TTY → Json
+        assert_eq!(resolve_stream_mode(false, false, false, true, true), Off);    // --json alone → Off
+        assert_eq!(resolve_stream_mode(false, true, false, false, true), Text);   // text --stream + TTY → Text
+        assert_eq!(resolve_stream_mode(false, true, false, false, false), Off);   // text --stream, no TTY → Off
+        assert_eq!(resolve_stream_mode(true, true, true, true, true), Off);       // --no-stream overrides
+        assert_eq!(resolve_stream_mode(false, false, true, true, false), Json);   // cfg default stream + --json → Json
+    }
+
+    #[test]
+    fn event_builders_shapes() {
+        assert!(!token_event("hi").contains('\n'), "events are one line");
+        let t: serde_json::Value = serde_json::from_str(&token_event("hi")).unwrap();
+        assert_eq!(t["type"], "token"); assert_eq!(t["text"], "hi");
+        let s: serde_json::Value = serde_json::from_str(&search_event("q", "web")).unwrap();
+        assert_eq!(s["type"], "search"); assert_eq!(s["kind"], "web"); assert_eq!(s["query"], "q");
+        let nf: serde_json::Value = serde_json::from_str(&notfound_event(2)).unwrap();
+        assert_eq!(nf["type"], "notfound"); assert_eq!(nf["searches"], 2);
+        let passages = vec![Passage { n: 1, kind: SourceKind::Corpus, source: "s".into(), title: "t".into(), text: "x".into(), score: 0.9 }];
+        let a: serde_json::Value = serde_json::from_str(&answer_event("hi", true, &[], &passages, 1)).unwrap();
+        assert_eq!(a["type"], "answer"); assert_eq!(a["answer"], "hi"); assert_eq!(a["grounded"], true);
+        assert_eq!(a["retrieved"].as_array().unwrap().len(), 1);
     }
 }
