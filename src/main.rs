@@ -37,6 +37,7 @@ mod rebalance;
 mod retrieve;
 mod ask;
 mod tune;
+mod train;
 
 #[derive(Parser)]
 #[command(

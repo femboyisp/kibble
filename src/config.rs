@@ -524,7 +524,6 @@ pub struct TuneConfig {
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]
-#[allow(dead_code)]
 pub struct TrainConfig {
     /// argv to run against the tune package (required; empty => error at run time).
     #[serde(default)] pub command: Vec<String>,
@@ -568,7 +567,6 @@ pub struct KirbyConfig {
     #[serde(default)]
     pub tune: Option<TuneConfig>,
     #[serde(default)]
-    #[allow(dead_code)]
     pub train: Option<TrainConfig>,
     #[serde(default)]
     pub fetch: FetchConfig,
