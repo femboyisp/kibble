@@ -38,6 +38,7 @@ mod retrieve;
 mod ask;
 mod tune;
 mod train;
+mod classify;
 
 #[derive(Parser)]
 #[command(
