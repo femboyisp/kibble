@@ -59,6 +59,13 @@ impl Default for CurateConfig {
     }
 }
 
+#[derive(Debug, Deserialize, Clone, Default)]
+#[allow(dead_code)]
+pub struct ClassifyConfig {
+    /// Opt-in: discover hierarchical document topics during build (needs embed + [ask] LLM).
+    #[serde(default)] pub enabled: bool,
+}
+
 fn d_embed_model() -> String { "nomic".into() }
 fn d_embed_batch() -> usize { 64 }
 fn d_embed_store() -> String { "data/embeddings".into() }
@@ -592,6 +599,9 @@ pub struct KirbyConfig {
     pub web: WebConfig,
     #[serde(default)]
     pub cluster: ClusterConfig,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub classify: ClassifyConfig,
 }
 
 #[derive(Debug, PartialEq)]
@@ -923,6 +933,13 @@ threshold = 0.7
         assert!(cfg.curate.near_dedup);
         assert_eq!(cfg.curate.near_dedup_threshold, 0.7);
         assert_eq!(cfg.curate.shingle_size, 5);
+    }
+
+    #[test]
+    fn classify_config_default_and_parse() {
+        assert!(!KirbyConfig::default().classify.enabled);
+        let cfg: KirbyConfig = toml::from_str("[classify]\nenabled = true\n").unwrap();
+        assert!(cfg.classify.enabled);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::corpus::Document;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -40,6 +40,7 @@ pub struct Override {
 #[derive(Debug, Default)]
 pub struct Overrides(pub HashMap<String, Override>);
 
+#[derive(Serialize)]
 pub struct CatalogEntry {
     pub doc_id: String,
     pub source: String,
@@ -50,6 +51,8 @@ pub struct CatalogEntry {
     pub rag: bool,
     pub is_reference: bool,
     pub chars: usize,
+    #[serde(skip_serializing_if = "Option::is_none", default)] pub auto_topic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)] pub topic_confidence: Option<f32>,
 }
 
 fn lora_bucket_for(role: &str) -> String {
@@ -145,6 +148,8 @@ pub fn classify_with_fallback(doc: &Document, taxonomy: &Taxonomy, overrides: &O
         rag,
         is_reference: doc.is_reference,
         chars: doc.text.chars().count(),
+        auto_topic: None,
+        topic_confidence: None,
     }
 }
 
@@ -207,5 +212,12 @@ mod tests {
         let entry = classify(&doc("twitter", false, "hi"), &tax, &overrides);
         assert_eq!(entry.role, "code");
         assert_eq!(entry.lora_bucket, "code");
+    }
+
+    #[test]
+    fn classify_leaves_auto_topic_none() {
+        let d = doc("me", false, "some text");
+        let e = classify(&d, &Taxonomy { topics: Default::default(), source_defaults: Default::default() }, &Overrides::default());
+        assert!(e.auto_topic.is_none() && e.topic_confidence.is_none());
     }
 }

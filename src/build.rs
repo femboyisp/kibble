@@ -591,11 +591,17 @@ fn write_catalog(cat_dir: &Path, entries: &[CatalogEntry]) -> std::io::Result<()
         for t in &e.topics {
             *by_topic.entry(t.clone()).or_insert(0) += 1;
         }
-        let row = serde_json::json!({
+        let mut row = serde_json::json!({
             "doc_id": e.doc_id, "source": e.source, "title": e.title,
             "role": e.role, "topics": e.topics, "lora_bucket": e.lora_bucket,
             "rag": e.rag, "is_reference": e.is_reference, "chars": e.chars,
         });
+        if let Some(t) = &e.auto_topic {
+            row["auto_topic"] = serde_json::json!(t);
+        }
+        if let Some(c) = e.topic_confidence {
+            row["topic_confidence"] = serde_json::json!(c);
+        }
         docs_jsonl.push_str(&serde_json::to_string(&row).expect("serialize catalog row"));
         docs_jsonl.push('\n');
     }
