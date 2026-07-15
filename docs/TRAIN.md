@@ -1,6 +1,6 @@
 # Training — `kirby train`
 
-`kirby train` runs your configured trainer command against the `kirby tune` package. It's **backend-agnostic**: you supply an argv list (no shell), and `kirby train` validates the tune package, substitutes placeholders, spawns the command with the right working directory, and propagates its exit code.
+`kirby train` runs your configured trainer command against the `kirby tune` package. It's **backend-agnostic**: you supply an argv list (no shell), and `kirby train` validates the tune package, substitutes placeholders, spawns the command with the right working directory, and exits nonzero if it fails.
 
 ## What it does
 
@@ -10,7 +10,7 @@
 2. **Resolves placeholders** — substitutes `{config}`, `{out_dir}`, `{sprint_dir}`, `{model}` in all command arguments (absolute paths; unknown tokens error)
 3. **Appends extra args** — if you pass `-- <args>`, they are appended and substituted just like the command args
 4. **Spawns the command** — runs it with `cwd` defaulting to `[tune].out`, inheriting stdio so output streams live
-5. **Propagates the exit code** — exits nonzero if the trainer does; `--dry-run` prints the resolved command + cwd and spawns nothing
+5. **Exits nonzero on failure** — if the trainer exits nonzero (or fails to spawn), `kirby train` exits `1`; `--dry-run` prints the resolved command + cwd and spawns nothing
 
 ## Configuration
 
