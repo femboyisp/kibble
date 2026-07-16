@@ -301,8 +301,17 @@ pub async fn extract_pdf(
 }
 
 fn pdf_text_layer(path: &Path) -> Option<String> {
-    match pdf_extract::extract_text(path) {
-        Ok(t) if !t.trim().is_empty() => Some(t),
+    // `pdf_extract::extract_text` panics (not `Err`) on some malformed PDFs — e.g.
+    // "missing unicode map and encoding" on old scanned books. Catch the unwind so a
+    // single bad PDF falls through to the OCR render path instead of aborting the whole
+    // extract run. The extract loop is sequential, so swapping the panic hook to silence
+    // the (expected) backtrace is safe here.
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pdf_extract::extract_text(path)));
+    std::panic::set_hook(prev);
+    match result {
+        Ok(Ok(t)) if !t.trim().is_empty() => Some(t),
         _ => None,
     }
 }
@@ -553,6 +562,18 @@ startxref\n404\n\
         let client = crate::net::build_client(None).unwrap();
         let text = extract_pdf(&client, &cfg, &pdf).await.unwrap();
         assert!(text.contains("OCR PAGE TEXT"), "expected rendered-page OCR text, got: {text}");
+    }
+
+    #[test]
+    fn pdf_text_layer_returns_none_on_bad_pdf_without_panicking() {
+        let dir = std::env::temp_dir().join(format!("kirby_pdftext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("bad.pdf");
+        std::fs::write(&f, b"%PDF-1.4\n garbage not a real pdf body").unwrap();
+        // Must return None (never panic / propagate) so extract_pdf falls through to OCR.
+        assert!(pdf_text_layer(&f).is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
