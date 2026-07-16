@@ -18,9 +18,13 @@ pub fn resolve_proxy(
     None
 }
 
+/// Default per-request timeout. Without it a stuck/slow backend (e.g. a reasoning LLM that
+/// stalls mid-generation) hangs the whole run forever; a bounded timeout lets callers fail-soft.
+pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Build a reqwest client, routing through `proxy` (http/https/socks5 URL) when set.
 pub fn build_client(proxy: Option<&str>) -> reqwest::Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder().timeout(REQUEST_TIMEOUT);
     if let Some(p) = proxy {
         builder = builder.proxy(reqwest::Proxy::all(p)?);
     }
@@ -30,7 +34,7 @@ pub fn build_client(proxy: Option<&str>) -> reqwest::Result<reqwest::Client> {
 /// Build a reqwest client like [`build_client`], but with a custom `User-Agent` header
 /// so both `robots.txt` and page fetches identify themselves correctly.
 pub fn build_client_ua(proxy: Option<&str>, user_agent: &str) -> reqwest::Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().user_agent(user_agent);
+    let mut builder = reqwest::Client::builder().user_agent(user_agent).timeout(REQUEST_TIMEOUT);
     if let Some(p) = proxy {
         builder = builder.proxy(reqwest::Proxy::all(p)?);
     }
