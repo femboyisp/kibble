@@ -69,9 +69,30 @@ impl EndpointEmbedder {
         })
     }
 }
+/// Max chars sent to the embedding endpoint. nomic-embed-v1.5's gguf hard-caps at its
+/// 2048-token trained context (llama-server ignores `-c`/`-ub` for embeddings), and an
+/// over-long input 500s the whole batch. 2000 chars is < 2048 tokens even at the theoretical
+/// 1-char/token max density, so it never trips the cap — plenty of signal for clustering/dedup.
+const MAX_EMBED_CHARS: usize = 2000;
+
+/// Truncate an embedding input to `MAX_EMBED_CHARS` on a char boundary.
+fn cap_embed_input(text: &str) -> String {
+    if text.chars().count() > MAX_EMBED_CHARS {
+        text.chars().take(MAX_EMBED_CHARS).collect()
+    } else {
+        text.to_string()
+    }
+}
+
 impl Embedder for EndpointEmbedder {
     async fn embed_batch(&self, texts: &[String]) -> io::Result<Vec<Vec<f32>>> {
-        let body = serde_json::json!({ "model": self.model, "input": texts }).to_string();
+        // Embedding models have a bounded context (nomic-embed-v1.5 = 2048 tokens); an over-long
+        // input makes the server 500 and fails the WHOLE batch, silently disabling clustering/
+        // rebalance/classify. Cap each input to a conservative char budget (safe under 2048 tokens
+        // even for dense text) — the leading text carries the topic signal for clustering/dedup,
+        // and truncation beats losing the entire embed stage.
+        let capped: Vec<String> = texts.iter().map(|t| cap_embed_input(t)).collect();
+        let body = serde_json::json!({ "model": self.model, "input": capped }).to_string();
         let mut req = self
             .client
             .post(format!("{}/embeddings", self.base_url))
@@ -115,6 +136,14 @@ impl Embedder for EndpointEmbedder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cap_embed_input_truncates_long_only() {
+        let short = "hello world";
+        assert_eq!(cap_embed_input(short), short);
+        let long: String = "x".repeat(MAX_EMBED_CHARS + 500);
+        assert_eq!(cap_embed_input(&long).chars().count(), MAX_EMBED_CHARS);
+    }
 
     #[tokio::test]
     async fn stub_is_deterministic_and_order_preserving() {
