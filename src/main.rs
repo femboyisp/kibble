@@ -38,6 +38,7 @@ mod rebalance;
 mod retrieve;
 mod ask;
 mod tune;
+mod normalize;
 mod train;
 mod classify;
 
