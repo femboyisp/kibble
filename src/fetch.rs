@@ -375,6 +375,10 @@ pub fn parse_hf_target(target: &str) -> Option<HfRef> {
     }
     let base = format!("{scheme}://{host}");
     let path = rest.strip_prefix(host).unwrap_or("").trim_start_matches('/').trim_end_matches('/');
+    // `/datasets/` with no id (possibly a trailing slash, already trimmed) is not a valid target.
+    if path == "datasets" {
+        return None;
+    }
     if let Some(ds) = path.strip_prefix("datasets/") {
         if ds.is_empty() {
             return None;
@@ -1065,6 +1069,9 @@ mod tests {
         assert!(parse_hf_target("https://example.com/foo.zip").is_none());
         assert!(parse_hf_target("./local/path").is_none());
         assert!(parse_hf_target("a/b/c").is_none()); // too many segments for bare shorthand
+        // /datasets/ with no id → None (not a model named "datasets")
+        assert!(parse_hf_target("https://huggingface.co/datasets/").is_none());
+        assert!(parse_hf_target("https://huggingface.co/datasets").is_none());
     }
 
     #[tokio::test]
