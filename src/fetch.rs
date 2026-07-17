@@ -329,6 +329,150 @@ fn looks_like_hf_dataset(url: &str) -> bool {
     l.contains("huggingface.co/datasets/")
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HfKind {
+    Dataset,
+    Model,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, PartialEq)]
+pub struct HfRef {
+    pub base: String,
+    pub id: String,
+    pub hint: Option<HfKind>,
+}
+
+/// Recognise an HF dataset/model target: a full `huggingface.co` URL (dataset if under
+/// `/datasets/`, else model), a localhost URL (for tests, same rules), or a bare `user/name`
+/// shorthand (defaults base to `https://huggingface.co`, kind unknown → probe). Returns None for
+/// anything not HF-shaped so the caller falls through to the existing handlers.
+#[allow(dead_code)]
+pub fn parse_hf_target(target: &str) -> Option<HfRef> {
+    // Bare shorthand: exactly `segment/segment`, no scheme, no dot in the first segment (a dot
+    // would signal a host/filename), no whitespace.
+    if !target.contains("://") {
+        let parts: Vec<&str> = target.split('/').collect();
+        if parts.len() == 2
+            && parts.iter().all(|p| !p.is_empty() && !p.contains('.') && !p.contains(' '))
+        {
+            return Some(HfRef {
+                base: "https://huggingface.co".to_string(),
+                id: target.to_string(),
+                hint: None,
+            });
+        }
+        return None;
+    }
+
+    let (scheme, rest) = target.split_once("://")?;
+    let host = rest.split('/').next().unwrap_or("");
+    let is_hf_host = host.contains("huggingface.co");
+    let is_localhost = host.starts_with("127.0.0.1") || host.starts_with("localhost");
+    if !is_hf_host && !is_localhost {
+        return None;
+    }
+    let base = format!("{scheme}://{host}");
+    let path = rest.strip_prefix(host).unwrap_or("").trim_start_matches('/').trim_end_matches('/');
+    if let Some(ds) = path.strip_prefix("datasets/") {
+        if ds.is_empty() {
+            return None;
+        }
+        return Some(HfRef { base, id: ds.to_string(), hint: Some(HfKind::Dataset) });
+    }
+    // Non-/datasets/ path on an HF host → a model repo.
+    if path.is_empty() {
+        return None;
+    }
+    Some(HfRef { base, id: path.to_string(), hint: Some(HfKind::Model) })
+}
+
+async fn hf_api_exists(client: &reqwest::Client, base: &str, kind_path: &str, id: &str) -> bool {
+    let url = format!("{base}/api/{kind_path}/{id}");
+    matches!(
+        client.get(&url).send().await.map(|r| r.status().is_success()),
+        Ok(true)
+    )
+}
+
+/// Decide dataset vs model. A `hint` from URL shape wins; otherwise probe the dataset API then the
+/// model API.
+#[allow(dead_code)]
+pub async fn resolve_hf_kind(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+    hint: Option<HfKind>,
+) -> std::io::Result<HfKind> {
+    if let Some(k) = hint {
+        return Ok(k);
+    }
+    if hf_api_exists(client, base, "datasets", id).await {
+        return Ok(HfKind::Dataset);
+    }
+    if hf_api_exists(client, base, "models", id).await {
+        return Ok(HfKind::Model);
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("{id} is neither a dataset nor a model on {base}"),
+    ))
+}
+
+/// Download every sibling file of an HF dataset or model repo into `dest`. Shared by dataset and
+/// model fetches; `kind` selects the API path (`datasets` vs `models`) and the handler label.
+#[allow(dead_code)]
+pub async fn fetch_hf_siblings(
+    client: &reqwest::Client,
+    kind: HfKind,
+    base: &str,
+    id: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<FetchResult> {
+    let (api_seg, resolve_seg, handler) = match kind {
+        HfKind::Dataset => ("datasets", "datasets", "hf-dataset"),
+        HfKind::Model => ("models", "", "hf-model"),
+    };
+    std::fs::create_dir_all(dest)?;
+    let api = format!("{base}/api/{api_seg}/{id}");
+    let meta = client
+        .get(&api)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("hf api failed for {api}: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("hf api read failed: {e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&meta)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    // resolve URL: datasets use /datasets/<id>/resolve/main/, models use /<id>/resolve/main/
+    let resolve_base = if resolve_seg.is_empty() {
+        format!("{base}/{id}/resolve/main")
+    } else {
+        format!("{base}/{resolve_seg}/{id}/resolve/main")
+    };
+    let mut files = 0;
+    let mut bytes = 0u64;
+    if let Some(siblings) = v.get("siblings").and_then(|s| s.as_array()) {
+        for sib in siblings {
+            let Some(rfile) = sib.get("rfilename").and_then(|r| r.as_str()) else { continue };
+            if !is_safe_rel(Path::new(rfile)) {
+                continue;
+            }
+            let file_url = format!("{resolve_base}/{rfile}");
+            let target = dest.join(rfile);
+            match download_to_file(client, &file_url, &target, max_bytes).await {
+                Ok(n) => { files += 1; bytes += n; }
+                Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
+            }
+        }
+    }
+    Ok(FetchResult { handler: handler.to_string(), files, bytes })
+}
+
 pub async fn resolve(
     client: &reqwest::Client,
     url: &str,
@@ -894,5 +1038,64 @@ mod tests {
         let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl")).await.unwrap();
         assert_eq!(r.files, 1);
         assert_eq!(std::fs::read_to_string(root.join("data/ingest/mydl/note.txt")).unwrap(), "staged body");
+    }
+
+    #[test]
+    fn parse_hf_target_shapes() {
+        // full dataset URL
+        let r = parse_hf_target("https://huggingface.co/datasets/user/name").unwrap();
+        assert_eq!(r.base, "https://huggingface.co");
+        assert_eq!(r.id, "user/name");
+        assert_eq!(r.hint, Some(HfKind::Dataset));
+        // full model URL (no /datasets/)
+        let r = parse_hf_target("https://huggingface.co/user/model").unwrap();
+        assert_eq!(r.hint, Some(HfKind::Model));
+        assert_eq!(r.id, "user/model");
+        // bare user/name shorthand -> defaults to hf.co, kind unknown (needs probe)
+        let r = parse_hf_target("user/name").unwrap();
+        assert_eq!(r.base, "https://huggingface.co");
+        assert_eq!(r.id, "user/name");
+        assert_eq!(r.hint, None);
+        // localhost dataset URL (for tests) keeps its base
+        let r = parse_hf_target("http://127.0.0.1:9999/datasets/name").unwrap();
+        assert_eq!(r.base, "http://127.0.0.1:9999");
+        assert_eq!(r.id, "name");
+        assert_eq!(r.hint, Some(HfKind::Dataset));
+        // not HF-shaped
+        assert!(parse_hf_target("https://example.com/foo.zip").is_none());
+        assert!(parse_hf_target("./local/path").is_none());
+        assert!(parse_hf_target("a/b/c").is_none()); // too many segments for bare shorthand
+    }
+
+    #[tokio::test]
+    async fn resolve_hf_kind_probes_dataset_then_model() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024];
+                    let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    // /api/datasets/known -> 200; everything else -> 404
+                    let (code, body): (&str, &str) = if req.contains("/api/datasets/known") {
+                        ("200 OK", "{}")
+                    } else {
+                        ("404 Not Found", "no")
+                    };
+                    let head = format!("HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(body.as_bytes());
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+        let hint = None;
+        assert_eq!(resolve_hf_kind(&client, &base, "known", hint).await.unwrap(), HfKind::Dataset);
+        // hint short-circuits without any probe
+        assert_eq!(resolve_hf_kind(&client, &base, "whatever", Some(HfKind::Model)).await.unwrap(), HfKind::Model);
     }
 }
