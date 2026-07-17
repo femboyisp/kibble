@@ -317,7 +317,6 @@ fn default_datasets_root() -> String { "data/datasets".to_string() }
 fn default_models_root() -> String { "data/models".to_string() }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 pub struct FetchConfig {
     #[serde(default = "default_ingest_root")]
     pub ingest_root: String,

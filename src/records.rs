@@ -5,14 +5,12 @@
 use serde_json::Value;
 use std::path::Path;
 
-#[allow(dead_code)]
 pub enum RecordFormat {
     Jsonl,
     Parquet,
     Unsupported(String),
 }
 
-#[allow(dead_code)]
 pub fn detect_format(path: &Path) -> RecordFormat {
     match path.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).as_deref() {
         Some("jsonl") | Some("json") => RecordFormat::Jsonl,
@@ -23,7 +21,6 @@ pub fn detect_format(path: &Path) -> RecordFormat {
 }
 
 /// Read up to `limit` records (None = all) from `path`.
-#[allow(dead_code)]
 pub fn read_records(path: &Path, limit: Option<usize>) -> std::io::Result<Vec<Value>> {
     match detect_format(path) {
         RecordFormat::Jsonl => read_jsonl(path, limit),

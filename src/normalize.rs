@@ -273,11 +273,14 @@ pub fn normalize_dataset(
         .map(|p| p.strip_prefix(raw_dir).unwrap_or(p).to_string_lossy().replace('\\', "/"))
         .collect();
 
-    // Detect schema from a sample of the first data file (up to 50 records).
-    let sample = match data_files.first() {
-        Some(f) => crate::records::read_records(f, Some(50)).unwrap_or_default(),
-        None => Vec::new(),
-    };
+    // Detect schema from the first READABLE, non-empty data file (skip unreadable/empty leading files).
+    let sample = data_files
+        .iter()
+        .find_map(|f| {
+            let recs = crate::records::read_records(f, Some(50)).ok()?;
+            if recs.is_empty() { None } else { Some(recs) }
+        })
+        .unwrap_or_default();
     let schema = detect_schema(&sample, override_map);
 
     if matches!(schema, Schema::Unknown(_) | Schema::TextOnly) {
@@ -293,7 +296,13 @@ pub fn normalize_dataset(
     let mut rows_out = 0usize;
     let mut drops: Vec<DropReason> = Vec::new();
     for f in &data_files {
-        let records = crate::records::read_records(f, None)?;
+        let records = match crate::records::read_records(f, None) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("kirby: skipping unreadable data file {}: {e}", f.display());
+                continue;
+            }
+        };
         for rec in records {
             rows_in += 1;
             match map_record(&rec, &schema, override_map) {
@@ -497,6 +506,20 @@ mod tests {
         assert!(!rep.wrote_output);
         assert_eq!(rep.rows_out, 0);
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn normalize_dataset_skips_unreadable_file_and_uses_the_good_one() {
+        let raw = tmp_dir("badfile");
+        // an unreadable/corrupt parquet (garbage bytes) sorts before the good jsonl
+        std::fs::write(raw.join("aaa_corrupt.parquet"), b"not a real parquet file").unwrap();
+        std::fs::write(raw.join("train.jsonl"), "{\"prompt\":\"q1\",\"response\":\"a1\"}\n{\"prompt\":\"q2\",\"response\":\"a2\"}\n").unwrap();
+        let out = raw.join("normalized").join("data.jsonl");
+        let rep = normalize_dataset(&raw, &out, None).unwrap();
+        assert_eq!(rep.schema, Schema::PromptResponse); // detected from the good file, not the corrupt one
+        assert_eq!(rep.rows_out, 2);
+        assert!(rep.wrote_output);
+        assert!(out.exists());
     }
 
     #[test]
