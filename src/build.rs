@@ -40,13 +40,13 @@ fn collect_text_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) 
     Ok(())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug, PartialEq)]
 pub struct Msg {
     pub role: String,
     pub content: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug, PartialEq)]
 pub struct Row {
     pub messages: Vec<Msg>,
 }
