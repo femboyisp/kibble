@@ -382,14 +382,17 @@ pub fn parse_hf_target(target: &str) -> Option<HfRef> {
         }
         return Some(HfRef { base, id: ds.to_string(), hint: Some(HfKind::Dataset) });
     }
-    // Non-/datasets/ path on an HF host → a model repo, unless the last segment looks like a
-    // filename (contains a dot) — same "dot signals a host/filename" rule as the bare shorthand.
+    // Non-/datasets/ path on an HF host → a model repo.
     if path.is_empty() {
         return None;
     }
-    let last = path.rsplit('/').next().unwrap_or(path);
-    if last.contains('.') {
-        return None;
+    if is_localhost {
+        // Localhost URLs are test-only; a dotted last segment is a filename (e.g. note.txt),
+        // not a model repo. Real hosts keep dotted model names (Qwen2.5-7B, Mistral-7B-v0.1).
+        let last = path.rsplit('/').next().unwrap_or(path);
+        if last.contains('.') {
+            return None;
+        }
     }
     Some(HfRef { base, id: path.to_string(), hint: Some(HfKind::Model) })
 }
@@ -1190,6 +1193,9 @@ mod tests {
         let r = parse_hf_target("https://huggingface.co/user/model").unwrap();
         assert_eq!(r.hint, Some(HfKind::Model));
         assert_eq!(r.id, "user/model");
+        // real HF model repo names contain dots (version numbers) — must still resolve as Model
+        assert_eq!(parse_hf_target("https://huggingface.co/Qwen/Qwen2.5-7B").unwrap().hint, Some(HfKind::Model));
+        assert_eq!(parse_hf_target("https://huggingface.co/mistralai/Mistral-7B-v0.1").unwrap().hint, Some(HfKind::Model));
         // bare user/name shorthand -> defaults to hf.co, kind unknown (needs probe)
         let r = parse_hf_target("user/name").unwrap();
         assert_eq!(r.base, "https://huggingface.co");
