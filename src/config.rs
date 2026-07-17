@@ -313,6 +313,8 @@ impl Default for CapsConfig {
 
 fn default_ingest_root() -> String { "data/ingest".to_string() }
 fn default_max_bytes() -> u64 { 1_073_741_824 }
+fn default_datasets_root() -> String { "data/datasets".to_string() }
+fn default_models_root() -> String { "data/models".to_string() }
 
 #[derive(Debug, Deserialize)]
 pub struct FetchConfig {
@@ -320,11 +322,20 @@ pub struct FetchConfig {
     pub ingest_root: String,
     #[serde(default = "default_max_bytes")]
     pub max_bytes: u64,
+    #[serde(default = "default_datasets_root")]
+    pub datasets_root: String,
+    #[serde(default = "default_models_root")]
+    pub models_root: String,
 }
 
 impl Default for FetchConfig {
     fn default() -> Self {
-        FetchConfig { ingest_root: default_ingest_root(), max_bytes: default_max_bytes() }
+        FetchConfig {
+            ingest_root: default_ingest_root(),
+            max_bytes: default_max_bytes(),
+            datasets_root: default_datasets_root(),
+            models_root: default_models_root(),
+        }
     }
 }
 
@@ -835,6 +846,8 @@ threshold = 0.7
         let def: KirbyConfig = toml::from_str("").unwrap();
         assert_eq!(def.fetch.ingest_root, "data/ingest");
         assert_eq!(def.fetch.max_bytes, 1_073_741_824);
+        assert_eq!(def.fetch.datasets_root, "data/datasets");
+        assert_eq!(def.fetch.models_root, "data/models");
 
         let cfg: KirbyConfig = toml::from_str("[fetch]\ningest_root = \"dl\"\nmax_bytes = 1000\n").unwrap();
         assert_eq!(cfg.fetch.ingest_root, "dl");

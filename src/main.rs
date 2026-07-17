@@ -5,6 +5,7 @@ mod caps;
 mod dotenv;
 mod embed;
 mod mega;
+mod records;
 mod vectors;
 mod serve;
 mod eval;
@@ -37,6 +38,7 @@ mod rebalance;
 mod retrieve;
 mod ask;
 mod tune;
+mod normalize;
 mod train;
 mod classify;
 
@@ -76,11 +78,14 @@ enum Command {
     Serve,
     /// Fetch a URL (http file/dir, HuggingFace dataset, git, archive) into the ingest tree.
     Fetch {
-        /// URL to fetch.
+        /// URL or `user/name` to fetch.
         url: String,
-        /// Optional bundle name (default: a slug of the URL).
+        /// Optional bundle name (default: a slug of the URL / the HF repo name).
         #[arg(long)]
         name: Option<String>,
+        /// Column-map override for exotic dataset schemas: user=<col>,assistant=<col>[,system=<col>].
+        #[arg(long)]
+        map: Option<String>,
     },
     /// Extract text from artifacts (image OCR, audio transcription, html/text) into data/extracted/.
     Extract {
@@ -284,8 +289,8 @@ async fn main() {
         Command::Serve => {
             serve::run_serve(std::path::Path::new(".")).await.expect("serve");
         }
-        Command::Fetch { url, name } => {
-            fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref())
+        Command::Fetch { url, name, map } => {
+            fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref(), map.as_deref())
                 .await
                 .expect("fetch");
         }
