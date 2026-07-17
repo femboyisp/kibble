@@ -5,6 +5,7 @@ mod caps;
 mod dotenv;
 mod embed;
 mod mega;
+mod records;
 mod vectors;
 mod serve;
 mod eval;
