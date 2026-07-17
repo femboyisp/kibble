@@ -14,7 +14,6 @@ pub enum Schema {
 }
 
 impl Schema {
-    #[allow(dead_code)]
     pub fn label(&self) -> &'static str {
         match self {
             Schema::Messages => "messages",
@@ -98,7 +97,6 @@ pub enum DropReason {
     NotChat,
 }
 
-#[allow(dead_code)]
 pub struct NormalizeReport {
     pub schema: Schema,
     pub rows_in: usize,
@@ -109,7 +107,6 @@ pub struct NormalizeReport {
 }
 
 /// Parse `--map user=<col>,assistant=<col>[,system=<col>]`. `user` and `assistant` are required.
-#[allow(dead_code)]
 pub fn parse_column_map(spec: &str) -> Result<ColumnMap, String> {
     let mut user = None;
     let mut assistant = None;
@@ -160,7 +157,6 @@ fn user_assistant_row(user: &str, assistant: &str, system: Option<&str>) -> Resu
     Ok(Row { messages })
 }
 
-#[allow(dead_code)]
 pub fn map_record(value: &Value, schema: &Schema, map: Option<&ColumnMap>) -> Result<Row, DropReason> {
     if let Some(m) = map {
         let user = str_field(value, &m.user)?;
@@ -231,7 +227,6 @@ pub fn map_record(value: &Value, schema: &Schema, map: Option<&ColumnMap>) -> Re
 
 /// All jsonl/parquet files under `raw_dir`, recursively. Metadata files (README, .gitattributes,
 /// dataset_infos.json, and other bare .json) are excluded by only accepting .jsonl and .parquet.
-#[allow(dead_code)]
 pub fn collect_data_files(raw_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![raw_dir.to_path_buf()];
@@ -267,7 +262,6 @@ fn tally(drops: Vec<DropReason>) -> Vec<(DropReason, usize)> {
 /// Read `raw_dir`'s data files, detect the schema, map each record, and (when chat-shaped) write
 /// normalized `{messages}` JSONL to `out_file`. Always returns a report. For Unknown/TextOnly the
 /// report has `wrote_output = false`, `rows_out = 0`, and no file is created.
-#[allow(dead_code)]
 pub fn normalize_dataset(
     raw_dir: &Path,
     out_file: &Path,

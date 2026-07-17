@@ -329,14 +329,12 @@ fn looks_like_hf_dataset(url: &str) -> bool {
     l.contains("huggingface.co/datasets/")
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HfKind {
     Dataset,
     Model,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, PartialEq)]
 pub struct HfRef {
     pub base: String,
@@ -348,7 +346,6 @@ pub struct HfRef {
 /// `/datasets/`, else model), a localhost URL (for tests, same rules), or a bare `user/name`
 /// shorthand (defaults base to `https://huggingface.co`, kind unknown → probe). Returns None for
 /// anything not HF-shaped so the caller falls through to the existing handlers.
-#[allow(dead_code)]
 pub fn parse_hf_target(target: &str) -> Option<HfRef> {
     // Bare shorthand: exactly `segment/segment`, no scheme, no dot in the first segment (a dot
     // would signal a host/filename), no whitespace.
@@ -385,8 +382,13 @@ pub fn parse_hf_target(target: &str) -> Option<HfRef> {
         }
         return Some(HfRef { base, id: ds.to_string(), hint: Some(HfKind::Dataset) });
     }
-    // Non-/datasets/ path on an HF host → a model repo.
+    // Non-/datasets/ path on an HF host → a model repo, unless the last segment looks like a
+    // filename (contains a dot) — same "dot signals a host/filename" rule as the bare shorthand.
     if path.is_empty() {
+        return None;
+    }
+    let last = path.rsplit('/').next().unwrap_or(path);
+    if last.contains('.') {
         return None;
     }
     Some(HfRef { base, id: path.to_string(), hint: Some(HfKind::Model) })
@@ -402,7 +404,6 @@ async fn hf_api_exists(client: &reqwest::Client, base: &str, kind_path: &str, id
 
 /// Decide dataset vs model. A `hint` from URL shape wins; otherwise probe the dataset API then the
 /// model API.
-#[allow(dead_code)]
 pub async fn resolve_hf_kind(
     client: &reqwest::Client,
     base: &str,
@@ -426,7 +427,6 @@ pub async fn resolve_hf_kind(
 
 /// Download every sibling file of an HF dataset or model repo into `dest`. Shared by dataset and
 /// model fetches; `kind` selects the API path (`datasets` vs `models`) and the handler label.
-#[allow(dead_code)]
 pub async fn fetch_hf_siblings(
     client: &reqwest::Client,
     kind: HfKind,
@@ -647,19 +647,154 @@ pub async fn stage_url(
     resolve(client, url, &dest, cfg.fetch.max_bytes, proxy.as_deref()).await
 }
 
+#[derive(serde::Serialize)]
+struct Manifest {
+    source: String,
+    id: String,
+    fetched_at: u64,
+    detected_schema: String,
+    columns: Vec<String>,
+    mapping: Option<String>,
+    files: Vec<String>,
+    rows_in: usize,
+    rows_out: usize,
+    rows_dropped: usize,
+    drop_reasons: std::collections::BTreeMap<String, usize>,
+}
+
+fn epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn drop_reason_label(r: &crate::normalize::DropReason) -> String {
+    use crate::normalize::DropReason::*;
+    match r {
+        Empty => "empty".to_string(),
+        MissingField(f) => format!("missing:{f}"),
+        TooFewTurns => "too-few-turns".to_string(),
+        NotChat => "not-chat".to_string(),
+    }
+}
+
+fn source_stanza(slug: &str) -> String {
+    format!(
+        "    [[source]]\n    path = \"data/datasets/{slug}/normalized\"\n    name = \"{slug}\"\n    type = \"dataset\"",
+    )
+}
+
+/// The HF slug: an explicit --name, else the repo name (last '/'-segment of the id).
+fn hf_slug(id: &str, name: Option<&str>) -> String {
+    name.map(|s| s.to_string())
+        .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id).to_string())
+}
+
 pub async fn run_fetch(
     repo_root: &Path,
     url: &str,
     name: Option<&str>,
+    map: Option<&str>,
 ) -> std::io::Result<FetchResult> {
     let cfg = load_config(&repo_root.join("kirby.toml"));
     let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
     let client = build_client(proxy.as_deref())
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
+
+    // Parse the optional column-map override up front so a bad spec fails fast.
+    let column_map = match map {
+        Some(spec) => Some(
+            crate::normalize::parse_column_map(spec)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?,
+        ),
+        None => None,
+    };
+
+    // HF dataset/model targets route to datasets_root / models_root.
+    if let Some(hf) = parse_hf_target(url) {
+        let kind = resolve_hf_kind(&client, &hf.base, &hf.id, hf.hint).await?;
+        let slug = hf_slug(&hf.id, name);
+        match kind {
+            HfKind::Model => {
+                let dest = repo_root.join(&cfg.fetch.models_root).join(&slug);
+                let r = fetch_hf_siblings(&client, HfKind::Model, &hf.base, &hf.id, &dest, cfg.fetch.max_bytes).await?;
+                println!(
+                    "Fetched [{}]: {} → {} ({} files). Models are not normalized.",
+                    r.handler, hf.id, dest.display(), r.files
+                );
+                return Ok(r);
+            }
+            HfKind::Dataset => {
+                let slug_dir = repo_root.join(&cfg.fetch.datasets_root).join(&slug);
+                let raw = slug_dir.join("raw");
+                let r = fetch_hf_siblings(&client, HfKind::Dataset, &hf.base, &hf.id, &raw, cfg.fetch.max_bytes).await?;
+                let out = slug_dir.join("normalized").join("data.jsonl");
+                let report = crate::normalize::normalize_dataset(&raw, &out, column_map.as_ref())?;
+
+                let rows_dropped: usize = report.dropped.iter().map(|(_, n)| n).sum();
+                let drop_reasons: std::collections::BTreeMap<String, usize> = report
+                    .dropped
+                    .iter()
+                    .map(|(reason, n)| (drop_reason_label(reason), *n))
+                    .collect();
+                let manifest = Manifest {
+                    source: url.to_string(),
+                    id: hf.id.clone(),
+                    fetched_at: epoch_secs(),
+                    detected_schema: report.schema.label().to_string(),
+                    columns: match &report.schema {
+                        crate::normalize::Schema::Unknown(cols) => cols.clone(),
+                        _ => vec![],
+                    },
+                    mapping: map.map(|s| s.to_string()),
+                    files: report.files.clone(),
+                    rows_in: report.rows_in,
+                    rows_out: report.rows_out,
+                    rows_dropped,
+                    drop_reasons,
+                };
+                std::fs::write(
+                    slug_dir.join("manifest.json"),
+                    serde_json::to_string_pretty(&manifest)?,
+                )?;
+
+                if report.wrote_output {
+                    println!(
+                        "Fetched [{}]: {}\n  schema: {} ({})   rows: {} in → {} out, {} dropped\n  normalized → {}\n  add to kirby.toml:\n{}",
+                        r.handler,
+                        hf.id,
+                        report.schema.label(),
+                        if map.is_some() { "override" } else { "auto" },
+                        report.rows_in,
+                        report.rows_out,
+                        rows_dropped,
+                        out.display(),
+                        source_stanza(&slug),
+                    );
+                } else {
+                    let cols = match &report.schema {
+                        crate::normalize::Schema::Unknown(c) => format!("columns seen: {c:?}"),
+                        _ => "looks like raw text/code, not chat".to_string(),
+                    };
+                    println!(
+                        "Fetched [{}]: {} (raw → {})\n  ⚠ could not normalize: {} ({})\n  → re-run with --map user=<col>,assistant=<col>, or add as a `files` source if it's raw text/code.\n  No normalized output written.",
+                        r.handler, hf.id, raw.display(), report.schema.label(), cols
+                    );
+                }
+                return Ok(r);
+            }
+        }
+    }
+
+    // Non-HF: existing ingest-root staging behavior.
     let result = stage_url(repo_root, &cfg, &client, url, name).await?;
     let slug = name.map(|s| s.to_string()).unwrap_or_else(|| cache_slug(url));
     let dest = repo_root.join(&cfg.fetch.ingest_root).join(&slug);
-    println!("Fetched [{}]: {} files, {} bytes -> {}", result.handler, result.files, result.bytes, dest.display());
+    println!(
+        "Fetched [{}]: {} files, {} bytes -> {}",
+        result.handler, result.files, result.bytes, dest.display()
+    );
     Ok(result)
 }
 
@@ -1039,7 +1174,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // default [fetch] ⇒ ingest_root data/ingest
         std::fs::write(root.join("kirby.toml"), "").unwrap();
-        let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl")).await.unwrap();
+        let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl"), None).await.unwrap();
         assert_eq!(r.files, 1);
         assert_eq!(std::fs::read_to_string(root.join("data/ingest/mydl/note.txt")).unwrap(), "staged body");
     }
@@ -1104,5 +1239,105 @@ mod tests {
         assert_eq!(resolve_hf_kind(&client, &base, "known", hint).await.unwrap(), HfKind::Dataset);
         // hint short-circuits without any probe
         assert_eq!(resolve_hf_kind(&client, &base, "whatever", Some(HfKind::Model)).await.unwrap(), HfKind::Model);
+    }
+
+    #[test]
+    fn source_stanza_is_pasteable_toml() {
+        let s = source_stanza("claude_mythos_distilled_25k");
+        assert!(s.contains("[[source]]"));
+        assert!(s.contains("data/datasets/claude_mythos_distilled_25k/normalized"));
+        assert!(s.contains("type = \"dataset\""));
+    }
+
+    #[tokio::test]
+    async fn run_fetch_dataset_normalizes_and_writes_manifest() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024];
+                    let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/api/datasets/myset") {
+                        br#"{"siblings":[{"rfilename":"train.jsonl"}]}"#.to_vec()
+                    } else {
+                        b"{\"prompt\":\"q1\",\"response\":\"a1\"}\n{\"prompt\":\"q2\",\"response\":\"a2\"}\n".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                }
+            }
+        });
+        let root = std::env::temp_dir().join(format!("kirby_rf_ds_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        let url = format!("http://127.0.0.1:{port}/datasets/myset");
+        let r = run_fetch(&root, &url, None, None).await.unwrap();
+        assert_eq!(r.handler, "hf-dataset");
+        // normalized output the dataset source can read
+        let norm = root.join("data/datasets/myset/normalized/data.jsonl");
+        assert!(norm.exists(), "normalized data.jsonl missing");
+        assert_eq!(std::fs::read_to_string(&norm).unwrap().lines().count(), 2);
+        // manifest with provenance
+        let manifest = root.join("data/datasets/myset/manifest.json");
+        assert!(manifest.exists(), "manifest.json missing");
+        let mj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+        assert_eq!(mj["detected_schema"], "prompt-response");
+        assert_eq!(mj["rows_in"], 2);
+        assert_eq!(mj["rows_out"], 2);
+        // raw kept under raw/
+        assert!(root.join("data/datasets/myset/raw/train.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn run_fetch_model_lands_in_models_root_no_normalize() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024];
+                    let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/api/models/user/mymodel") {
+                        br#"{"siblings":[{"rfilename":"config.json"}]}"#.to_vec()
+                    } else {
+                        b"{}".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                }
+            }
+        });
+        let root = std::env::temp_dir().join(format!("kirby_rf_m_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        let url = format!("http://127.0.0.1:{port}/user/mymodel");
+        let r = run_fetch(&root, &url, None, None).await.unwrap();
+        assert_eq!(r.handler, "hf-model");
+        assert!(root.join("data/models/mymodel/config.json").exists());
+        // no dataset normalization/manifest for a model
+        assert!(!root.join("data/datasets/mymodel").exists());
+    }
+
+    #[tokio::test]
+    async fn run_fetch_non_hf_still_lands_in_ingest_root() {
+        let port = serve_once(b"staged body".to_vec(), true);
+        let root = std::env::temp_dir().join(format!("kirby_rf_ing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl"), None).await.unwrap();
+        assert_eq!(r.files, 1);
+        assert_eq!(std::fs::read_to_string(root.join("data/ingest/mydl/note.txt")).unwrap(), "staged body");
     }
 }
