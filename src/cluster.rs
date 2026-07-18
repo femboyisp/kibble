@@ -155,9 +155,11 @@ pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<S
 /// Build the LLM prompt that names all topics at once from their distinctive
 /// terms + a sample. Requests a JSON array of names in topic order.
 fn build_label_prompt(labels: &[String], samples: &[String]) -> String {
-    let mut p = String::from(
-        "Name each dataset topic below with a short, human-readable title (2-4 words, Title Case). \
-         Return ONLY a JSON array of the titles, in the same order, and nothing else.\n\n",
+    let k = labels.len();
+    let mut p = format!(
+        "You will name exactly {k} dataset topics. Return ONLY a JSON array of exactly {k} short \
+         titles (2-4 words, Title Case), one per topic, in the SAME order as listed, and nothing \
+         else. The array MUST have exactly {k} elements.\n\n",
     );
     for (i, (l, s)) in labels.iter().zip(samples.iter()).enumerate() {
         let terms = l.replace('-', ", ");
@@ -196,7 +198,7 @@ pub async fn apply_llm_labels(cfg: &crate::config::KirbyConfig, result: &mut Clu
     }
     let prompt = build_label_prompt(&result.labels, &result.samples);
     let messages = vec![
-        serde_json::json!({"role": "system", "content": "You name dataset topics concisely."}),
+        serde_json::json!({"role": "system", "content": "You name dataset topics concisely and always return a JSON array with exactly the requested number of items."}),
         serde_json::json!({"role": "user", "content": prompt}),
     ];
     let client = match crate::net::build_client(cfg.network.proxy.as_deref()) {
@@ -218,10 +220,13 @@ pub async fn apply_llm_labels(cfg: &crate::config::KirbyConfig, result: &mut Clu
 pub const HIERARCHICAL_SEPARATOR: &str = " › ";
 
 fn build_hier_label_prompt(labels: &[String], samples: &[String]) -> String {
+    let k = labels.len();
     let mut p = format!(
-        "Name each dataset topic below as a hierarchical category path from broad to specific, \
-         using '{sep}' between levels (2-3 levels, Title Case), e.g. \"Systems{sep}Linux{sep}Memory\". \
-         Return ONLY a JSON array of the path strings, in the same order, and nothing else.\n\n",
+        "You will name exactly {k} dataset topics, each as a hierarchical category path from broad \
+         to specific using '{sep}' between levels (2-3 levels, Title Case), e.g. \
+         \"Systems{sep}Linux{sep}Memory\". Return ONLY a JSON array of exactly {k} path strings, one \
+         per topic, in the SAME order as listed, and nothing else. The array MUST have exactly {k} \
+         elements.\n\n",
         sep = HIERARCHICAL_SEPARATOR,
     );
     for (i, (l, s)) in labels.iter().zip(samples.iter()).enumerate() {
@@ -241,7 +246,7 @@ pub async fn hier_labels(cfg: &crate::config::KirbyConfig, term_labels: &[String
     }
     let prompt = build_hier_label_prompt(term_labels, samples);
     let messages = vec![
-        serde_json::json!({"role": "system", "content": "You name dataset topics as concise hierarchical paths."}),
+        serde_json::json!({"role": "system", "content": "You name dataset topics as concise hierarchical paths and always return a JSON array with exactly the requested number of items."}),
         serde_json::json!({"role": "user", "content": prompt}),
     ];
     let client = crate::net::build_client(cfg.network.proxy.as_deref()).ok()?;
@@ -618,6 +623,7 @@ mod tests {
         assert!(p.contains("old, css"), "'-' should expand to ', ': {p}");
         assert!(p.contains("css centering"), "sample should appear: {p}");
         assert!(p.to_lowercase().contains("json array"));
+        assert!(p.contains("exactly 2"), "prompt must demand the exact topic count: {p}");
     }
 
     #[test]
@@ -641,6 +647,7 @@ mod tests {
         let p = build_hier_label_prompt(&["css-grid".to_string()], &["a sample about grid".to_string()]);
         assert!(p.contains(HIERARCHICAL_SEPARATOR), "prompt shows the path separator");
         assert!(p.to_lowercase().contains("categor"), "prompt asks for categories/hierarchy");
+        assert!(p.contains("exactly 1"), "prompt must demand the exact topic count: {p}");
     }
 
     #[test]
