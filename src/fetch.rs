@@ -558,8 +558,12 @@ async fn download_data_capped(
                 bytes += b;
                 files += 1;
                 if max_rows.is_some() {
-                    if let Ok(nr) = parquet_num_rows(&dest) {
-                        rows += nr.max(0) as usize;
+                    match parquet_num_rows(&dest) {
+                        Ok(nr) => rows += nr.max(0) as usize,
+                        Err(e) => eprintln!(
+                            "kirby: could not read parquet row count for {}: {e} (may pull more shards than the sample needs)",
+                            dest.display()
+                        ),
                     }
                 }
             }
