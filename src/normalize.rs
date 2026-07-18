@@ -9,20 +9,24 @@ pub enum Schema {
     Alpaca,
     PromptResponse,
     QuestionAnswer,
+    Pair(String, String),
     TextOnly,
+    RawFiles,
     Unknown(Vec<String>),
 }
 
 impl Schema {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Schema::Messages => "messages",
-            Schema::ShareGpt => "sharegpt",
-            Schema::Alpaca => "alpaca",
-            Schema::PromptResponse => "prompt-response",
-            Schema::QuestionAnswer => "question-answer",
-            Schema::TextOnly => "text-only",
-            Schema::Unknown(_) => "unknown",
+            Schema::Messages => "messages".to_string(),
+            Schema::ShareGpt => "sharegpt".to_string(),
+            Schema::Alpaca => "alpaca".to_string(),
+            Schema::PromptResponse => "prompt-response".to_string(),
+            Schema::QuestionAnswer => "question-answer".to_string(),
+            Schema::Pair(u, a) => format!("pair:{u}/{a}"),
+            Schema::TextOnly => "text-only".to_string(),
+            Schema::RawFiles => "raw-files".to_string(),
+            Schema::Unknown(_) => "unknown".to_string(),
         }
     }
 }
@@ -74,6 +78,17 @@ pub fn detect_schema(sample: &[Value], override_map: Option<&ColumnMap>) -> Sche
     }
     if has_str_key(first, "question") && has_str_key(first, "answer") {
         return Schema::QuestionAnswer;
+    }
+    // Synonym-detected user/assistant pair (covers prompt+full_answer, query+completion, etc.),
+    // after the named schemas so it never shadows them.
+    const USER_SYNS: [&str; 5] = ["prompt", "instruction", "question", "query", "input"];
+    const ASSISTANT_SYNS: [&str; 6] = ["response", "full_answer", "completion", "output", "answer", "assistant"];
+    let user_col = USER_SYNS.iter().find(|k| has_str_key(first, k));
+    let asst_col = ASSISTANT_SYNS.iter().find(|k| has_str_key(first, k));
+    if let (Some(u), Some(a)) = (user_col, asst_col) {
+        if u != a {
+            return Schema::Pair(u.to_string(), a.to_string());
+        }
     }
     // A lone text/content string with no chat shape is a completion blob, not chat.
     let cols = column_names(first);
@@ -221,7 +236,12 @@ pub fn map_record(value: &Value, schema: &Schema, map: Option<&ColumnMap>) -> Re
             let assistant = str_field(value, "answer")?;
             user_assistant_row(&user, &assistant, None)
         }
-        Schema::TextOnly | Schema::Unknown(_) => Err(DropReason::NotChat),
+        Schema::Pair(u, a) => {
+            let user = str_field(value, u)?;
+            let assistant = str_field(value, a)?;
+            user_assistant_row(&user, &assistant, None)
+        }
+        Schema::TextOnly | Schema::RawFiles | Schema::Unknown(_) => Err(DropReason::NotChat),
     }
 }
 
@@ -266,12 +286,26 @@ pub fn normalize_dataset(
     raw_dir: &Path,
     out_file: &Path,
     override_map: Option<&ColumnMap>,
+    max_rows: Option<usize>,
 ) -> std::io::Result<NormalizeReport> {
     let data_files = collect_data_files(raw_dir);
     let files: Vec<String> = data_files
         .iter()
         .map(|p| p.strip_prefix(raw_dir).unwrap_or(p).to_string_lossy().replace('\\', "/"))
         .collect();
+
+    // No structured data files, but the raw dir holds other files (e.g. .txt / code): this is a
+    // raw-files dataset — recommend a `files` source rather than reporting "unknown, columns []".
+    if data_files.is_empty() {
+        let has_any_file = std::fs::read_dir(raw_dir)
+            .map(|rd| rd.flatten().any(|e| e.path().is_file()))
+            .unwrap_or(false);
+        if has_any_file {
+            return Ok(NormalizeReport {
+                schema: Schema::RawFiles, rows_in: 0, rows_out: 0, wrote_output: false, dropped: vec![], files,
+            });
+        }
+    }
 
     // Detect schema from the first READABLE, non-empty data file (skip unreadable/empty leading files).
     let sample = data_files
@@ -283,7 +317,7 @@ pub fn normalize_dataset(
         .unwrap_or_default();
     let schema = detect_schema(&sample, override_map);
 
-    if matches!(schema, Schema::Unknown(_) | Schema::TextOnly) {
+    if matches!(schema, Schema::Unknown(_) | Schema::TextOnly | Schema::RawFiles) {
         return Ok(NormalizeReport { schema, rows_in: 0, rows_out: 0, wrote_output: false, dropped: vec![], files });
     }
 
@@ -295,7 +329,7 @@ pub fn normalize_dataset(
     let mut rows_in = 0usize;
     let mut rows_out = 0usize;
     let mut drops: Vec<DropReason> = Vec::new();
-    for f in &data_files {
+    'files: for f in &data_files {
         let records = match crate::records::read_records(f, None) {
             Ok(r) => r,
             Err(e) => {
@@ -304,6 +338,11 @@ pub fn normalize_dataset(
             }
         };
         for rec in records {
+            if let Some(cap) = max_rows {
+                if rows_out >= cap {
+                    break 'files;
+                }
+            }
             rows_in += 1;
             match map_record(&rec, &schema, override_map) {
                 Ok(row) => {
@@ -484,7 +523,7 @@ mod tests {
         let raw = tmp_dir("ok");
         std::fs::write(raw.join("train.jsonl"), "{\"prompt\":\"q1\",\"response\":\"a1\"}\n{\"prompt\":\"q2\",\"response\":\"a2\"}\n").unwrap();
         let out = raw.join("normalized").join("data.jsonl");
-        let rep = normalize_dataset(&raw, &out, None).unwrap();
+        let rep = normalize_dataset(&raw, &out, None, None).unwrap();
         assert_eq!(rep.schema, Schema::PromptResponse);
         assert_eq!(rep.rows_in, 2);
         assert_eq!(rep.rows_out, 2);
@@ -501,7 +540,7 @@ mod tests {
         let raw = tmp_dir("unk");
         std::fs::write(raw.join("train.jsonl"), "{\"foo\":1,\"bar\":2}\n").unwrap();
         let out = raw.join("normalized").join("data.jsonl");
-        let rep = normalize_dataset(&raw, &out, None).unwrap();
+        let rep = normalize_dataset(&raw, &out, None, None).unwrap();
         assert!(matches!(rep.schema, Schema::Unknown(_)));
         assert!(!rep.wrote_output);
         assert_eq!(rep.rows_out, 0);
@@ -515,7 +554,7 @@ mod tests {
         std::fs::write(raw.join("aaa_corrupt.parquet"), b"not a real parquet file").unwrap();
         std::fs::write(raw.join("train.jsonl"), "{\"prompt\":\"q1\",\"response\":\"a1\"}\n{\"prompt\":\"q2\",\"response\":\"a2\"}\n").unwrap();
         let out = raw.join("normalized").join("data.jsonl");
-        let rep = normalize_dataset(&raw, &out, None).unwrap();
+        let rep = normalize_dataset(&raw, &out, None, None).unwrap();
         assert_eq!(rep.schema, Schema::PromptResponse); // detected from the good file, not the corrupt one
         assert_eq!(rep.rows_out, 2);
         assert!(rep.wrote_output);
@@ -532,5 +571,83 @@ mod tests {
         std::fs::write(raw.join(".gitattributes"), "x").unwrap();
         let files = collect_data_files(&raw);
         assert_eq!(files.len(), 2);
+    }
+
+    #[test]
+    fn detects_pair_synonyms() {
+        let s = vec![json!({"prompt":"q","full_answer":"a"})];
+        assert_eq!(detect_schema(&s, None), Schema::Pair("prompt".into(), "full_answer".into()));
+        let s2 = vec![json!({"query":"q","completion":"a"})];
+        assert_eq!(detect_schema(&s2, None), Schema::Pair("query".into(), "completion".into()));
+    }
+
+    #[test]
+    fn pair_does_not_shadow_named_schemas() {
+        // instruction+output is Alpaca (named), not Pair
+        let s = vec![json!({"instruction":"do x","output":"done"})];
+        assert_eq!(detect_schema(&s, None), Schema::Alpaca);
+        // prompt+response stays PromptResponse (named)
+        let s2 = vec![json!({"prompt":"q","response":"a"})];
+        assert_eq!(detect_schema(&s2, None), Schema::PromptResponse);
+    }
+
+    #[test]
+    fn classification_columns_stay_unknown() {
+        let s = vec![json!({"text":"blah","label":3})];
+        assert!(matches!(detect_schema(&s, None), Schema::Unknown(_)));
+    }
+
+    #[test]
+    fn maps_pair_columns() {
+        let v = json!({"prompt":"hello","full_answer":"world"});
+        let row = map_record(&v, &Schema::Pair("prompt".into(), "full_answer".into()), None).unwrap();
+        assert_eq!(row.messages[0].content, "hello");
+        assert_eq!(row.messages[1].content, "world");
+        // missing assistant column drops with MissingField
+        let v2 = json!({"prompt":"hello"});
+        assert_eq!(map_record(&v2, &Schema::Pair("prompt".into(), "full_answer".into()), None),
+                   Err(DropReason::MissingField("full_answer".into())));
+    }
+
+    #[test]
+    fn label_pair_and_owned() {
+        assert_eq!(Schema::Messages.label(), "messages".to_string());
+        assert_eq!(Schema::Pair("prompt".into(), "full_answer".into()).label(), "pair:prompt/full_answer".to_string());
+    }
+
+    #[test]
+    fn raw_text_only_dir_is_rawfiles() {
+        let raw = tmp_dir("rawtxt");
+        std::fs::write(raw.join("train.txt"), "just prose, no structured data\n").unwrap();
+        std::fs::write(raw.join("README.md"), "readme").unwrap();
+        let out = raw.join("normalized").join("data.jsonl");
+        let rep = normalize_dataset(&raw, &out, None, None).unwrap();
+        assert_eq!(rep.schema, Schema::RawFiles);
+        assert!(!rep.wrote_output);
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn empty_raw_dir_is_unknown_not_rawfiles() {
+        let raw = tmp_dir("emptyraw");
+        let out = raw.join("normalized").join("data.jsonl");
+        let rep = normalize_dataset(&raw, &out, None, None).unwrap();
+        assert!(matches!(rep.schema, Schema::Unknown(_)));
+    }
+
+    #[test]
+    fn max_rows_caps_output() {
+        let raw = tmp_dir("cap");
+        std::fs::write(raw.join("train.jsonl"),
+            "{\"prompt\":\"q1\",\"response\":\"a1\"}\n{\"prompt\":\"q2\",\"response\":\"a2\"}\n{\"prompt\":\"q3\",\"response\":\"a3\"}\n").unwrap();
+        let out = raw.join("normalized").join("data.jsonl");
+        let rep = normalize_dataset(&raw, &out, None, Some(2)).unwrap();
+        assert_eq!(rep.rows_out, 2);
+        assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 2);
+    }
+
+    #[test]
+    fn rawfiles_label() {
+        assert_eq!(Schema::RawFiles.label(), "raw-files".to_string());
     }
 }
