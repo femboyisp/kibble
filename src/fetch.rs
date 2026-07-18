@@ -745,7 +745,7 @@ pub async fn run_fetch(
                     source: url.to_string(),
                     id: hf.id.clone(),
                     fetched_at: epoch_secs(),
-                    detected_schema: report.schema.label().to_string(),
+                    detected_schema: report.schema.label(),
                     columns: match &report.schema {
                         crate::normalize::Schema::Unknown(cols) => cols.clone(),
                         _ => vec![],

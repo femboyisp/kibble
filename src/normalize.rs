@@ -9,20 +9,22 @@ pub enum Schema {
     Alpaca,
     PromptResponse,
     QuestionAnswer,
+    Pair(String, String),
     TextOnly,
     Unknown(Vec<String>),
 }
 
 impl Schema {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Schema::Messages => "messages",
-            Schema::ShareGpt => "sharegpt",
-            Schema::Alpaca => "alpaca",
-            Schema::PromptResponse => "prompt-response",
-            Schema::QuestionAnswer => "question-answer",
-            Schema::TextOnly => "text-only",
-            Schema::Unknown(_) => "unknown",
+            Schema::Messages => "messages".to_string(),
+            Schema::ShareGpt => "sharegpt".to_string(),
+            Schema::Alpaca => "alpaca".to_string(),
+            Schema::PromptResponse => "prompt-response".to_string(),
+            Schema::QuestionAnswer => "question-answer".to_string(),
+            Schema::Pair(u, a) => format!("pair:{u}/{a}"),
+            Schema::TextOnly => "text-only".to_string(),
+            Schema::Unknown(_) => "unknown".to_string(),
         }
     }
 }
@@ -74,6 +76,17 @@ pub fn detect_schema(sample: &[Value], override_map: Option<&ColumnMap>) -> Sche
     }
     if has_str_key(first, "question") && has_str_key(first, "answer") {
         return Schema::QuestionAnswer;
+    }
+    // Synonym-detected user/assistant pair (covers prompt+full_answer, query+completion, etc.),
+    // after the named schemas so it never shadows them.
+    const USER_SYNS: [&str; 5] = ["prompt", "instruction", "question", "query", "input"];
+    const ASSISTANT_SYNS: [&str; 6] = ["response", "full_answer", "completion", "output", "answer", "assistant"];
+    let user_col = USER_SYNS.iter().find(|k| has_str_key(first, k));
+    let asst_col = ASSISTANT_SYNS.iter().find(|k| has_str_key(first, k));
+    if let (Some(u), Some(a)) = (user_col, asst_col) {
+        if u != a {
+            return Schema::Pair(u.to_string(), a.to_string());
+        }
     }
     // A lone text/content string with no chat shape is a completion blob, not chat.
     let cols = column_names(first);
@@ -219,6 +232,11 @@ pub fn map_record(value: &Value, schema: &Schema, map: Option<&ColumnMap>) -> Re
         Schema::QuestionAnswer => {
             let user = str_field(value, "question")?;
             let assistant = str_field(value, "answer")?;
+            user_assistant_row(&user, &assistant, None)
+        }
+        Schema::Pair(u, a) => {
+            let user = str_field(value, u)?;
+            let assistant = str_field(value, a)?;
             user_assistant_row(&user, &assistant, None)
         }
         Schema::TextOnly | Schema::Unknown(_) => Err(DropReason::NotChat),
@@ -532,5 +550,47 @@ mod tests {
         std::fs::write(raw.join(".gitattributes"), "x").unwrap();
         let files = collect_data_files(&raw);
         assert_eq!(files.len(), 2);
+    }
+
+    #[test]
+    fn detects_pair_synonyms() {
+        let s = vec![json!({"prompt":"q","full_answer":"a"})];
+        assert_eq!(detect_schema(&s, None), Schema::Pair("prompt".into(), "full_answer".into()));
+        let s2 = vec![json!({"query":"q","completion":"a"})];
+        assert_eq!(detect_schema(&s2, None), Schema::Pair("query".into(), "completion".into()));
+    }
+
+    #[test]
+    fn pair_does_not_shadow_named_schemas() {
+        // instruction+output is Alpaca (named), not Pair
+        let s = vec![json!({"instruction":"do x","output":"done"})];
+        assert_eq!(detect_schema(&s, None), Schema::Alpaca);
+        // prompt+response stays PromptResponse (named)
+        let s2 = vec![json!({"prompt":"q","response":"a"})];
+        assert_eq!(detect_schema(&s2, None), Schema::PromptResponse);
+    }
+
+    #[test]
+    fn classification_columns_stay_unknown() {
+        let s = vec![json!({"text":"blah","label":3})];
+        assert!(matches!(detect_schema(&s, None), Schema::Unknown(_)));
+    }
+
+    #[test]
+    fn maps_pair_columns() {
+        let v = json!({"prompt":"hello","full_answer":"world"});
+        let row = map_record(&v, &Schema::Pair("prompt".into(), "full_answer".into()), None).unwrap();
+        assert_eq!(row.messages[0].content, "hello");
+        assert_eq!(row.messages[1].content, "world");
+        // missing assistant column drops with MissingField
+        let v2 = json!({"prompt":"hello"});
+        assert_eq!(map_record(&v2, &Schema::Pair("prompt".into(), "full_answer".into()), None),
+                   Err(DropReason::MissingField("full_answer".into())));
+    }
+
+    #[test]
+    fn label_pair_and_owned() {
+        assert_eq!(Schema::Messages.label(), "messages".to_string());
+        assert_eq!(Schema::Pair("prompt".into(), "full_answer".into()).label(), "pair:prompt/full_answer".to_string());
     }
 }
