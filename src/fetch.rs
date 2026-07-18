@@ -733,7 +733,7 @@ pub async fn run_fetch(
                 let raw = slug_dir.join("raw");
                 let r = fetch_hf_siblings(&client, HfKind::Dataset, &hf.base, &hf.id, &raw, cfg.fetch.max_bytes).await?;
                 let out = slug_dir.join("normalized").join("data.jsonl");
-                let report = crate::normalize::normalize_dataset(&raw, &out, column_map.as_ref())?;
+                let report = crate::normalize::normalize_dataset(&raw, &out, column_map.as_ref(), None)?;
 
                 let rows_dropped: usize = report.dropped.iter().map(|(_, n)| n).sum();
                 let drop_reasons: std::collections::BTreeMap<String, usize> = report
