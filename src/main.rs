@@ -86,6 +86,9 @@ enum Command {
         /// Column-map override for exotic dataset schemas: user=<col>,assistant=<col>[,system=<col>].
         #[arg(long)]
         map: Option<String>,
+        /// Sample at most N rows from an HF dataset (giants stream/stop early instead of full download).
+        #[arg(long)]
+        max_rows: Option<usize>,
     },
     /// Extract text from artifacts (image OCR, audio transcription, html/text) into data/extracted/.
     Extract {
@@ -289,8 +292,8 @@ async fn main() {
         Command::Serve => {
             serve::run_serve(std::path::Path::new(".")).await.expect("serve");
         }
-        Command::Fetch { url, name, map } => {
-            fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref(), map.as_deref())
+        Command::Fetch { url, name, map, max_rows } => {
+            fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref(), map.as_deref(), max_rows)
                 .await
                 .expect("fetch");
         }
