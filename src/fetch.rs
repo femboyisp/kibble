@@ -480,6 +480,116 @@ pub async fn fetch_hf_siblings(
     Ok(FetchResult { handler: handler.to_string(), files, bytes })
 }
 
+/// Stream a jsonl file, writing only the first `max_rows` complete lines to `dest`, then stop the
+/// HTTP transfer (drops the response). Returns the number of lines written. A final line with no
+/// trailing newline is captured if the stream ends before `max_rows` is reached. `max_bytes` caps
+/// total bytes read.
+#[allow(dead_code)]
+pub async fn download_jsonl_sampled(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_rows: usize,
+    max_bytes: u64,
+) -> std::io::Result<usize> {
+    use std::io::Write as _;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::io::BufWriter::new(std::fs::File::create(dest)?);
+    if max_rows == 0 {
+        file.flush()?;
+        return Ok(0);
+    }
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("download failed for {url}: {e}")))?;
+    let mut lines = 0usize;
+    let mut total: u64 = 0;
+    let mut buf: Vec<u8> = Vec::new();
+    'outer: loop {
+        let chunk = resp
+            .chunk()
+            .await
+            .map_err(|e| std::io::Error::other(format!("download read failed: {e}")))?;
+        let Some(chunk) = chunk else { break };
+        total += chunk.len() as u64;
+        if total > max_bytes {
+            return Err(std::io::Error::other(format!("{url}: download exceeded max_bytes {max_bytes}")));
+        }
+        buf.extend_from_slice(&chunk);
+        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=pos).collect(); // includes the '\n'
+            file.write_all(&line)?;
+            lines += 1;
+            if lines >= max_rows {
+                break 'outer;
+            }
+        }
+    }
+    // trailing line with no newline (stream ended first) — only real content, not stray whitespace
+    if lines < max_rows && buf.iter().any(|&b| !b.is_ascii_whitespace()) {
+        file.write_all(&buf)?;
+        file.write_all(b"\n")?;
+        lines += 1;
+    }
+    file.flush()?;
+    Ok(lines)
+}
+
+/// Row count from a parquet file's footer metadata (no data scan).
+#[allow(dead_code)]
+pub fn parquet_num_rows(path: &Path) -> std::io::Result<i64> {
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    let file = std::fs::File::open(path)?;
+    let reader = SerializedFileReader::new(file)
+        .map_err(|e| std::io::Error::other(format!("parquet meta {}: {e}", path.display())))?;
+    Ok(reader.metadata().file_metadata().num_rows())
+}
+
+/// The parquet-convert-branch data URLs for a dataset. GET `{base}/api/datasets/{id}/parquet`
+/// (shape `{config: {split: [url,…]}}`), return the first config that has a `train` split → its
+/// train URLs; else the first config's first non-empty split's URLs; empty vec if none / 404.
+#[allow(dead_code)]
+pub async fn hf_parquet_urls(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+) -> std::io::Result<Vec<String>> {
+    let api = format!("{base}/api/datasets/{id}/parquet");
+    let text = match client.get(&api).send().await.and_then(|r| r.error_for_status()) {
+        Ok(r) => r.text().await.map_err(|e| std::io::Error::other(format!("parquet api read: {e}")))?,
+        Err(_) => return Ok(vec![]),
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(vec![]) };
+    let Some(configs) = v.as_object() else { return Ok(vec![]) };
+    let collect = |arr: &serde_json::Value| -> Vec<String> {
+        arr.as_array().map(|a| a.iter().filter_map(|u| u.as_str().map(String::from)).collect()).unwrap_or_default()
+    };
+    for splits in configs.values() {
+        if let Some(train) = splits.get("train") {
+            let urls = collect(train);
+            if !urls.is_empty() {
+                return Ok(urls);
+            }
+        }
+    }
+    for splits in configs.values() {
+        if let Some(obj) = splits.as_object() {
+            for arr in obj.values() {
+                let urls = collect(arr);
+                if !urls.is_empty() {
+                    return Ok(urls);
+                }
+            }
+        }
+    }
+    Ok(vec![])
+}
+
 pub async fn resolve(
     client: &reqwest::Client,
     url: &str,
@@ -1345,5 +1455,101 @@ mod tests {
         let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl"), None).await.unwrap();
         assert_eq!(r.files, 1);
         assert_eq!(std::fs::read_to_string(root.join("data/ingest/mydl/note.txt")).unwrap(), "staged body");
+    }
+
+    // serves `body` on every accepted connection, up to `n` times
+    fn serve_n(body: Vec<u8>, n: usize, with_len: bool) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..n {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024];
+                    let _ = s.read(&mut b);
+                    let mut head = String::from("HTTP/1.1 200 OK\r\nConnection: close\r\n");
+                    if with_len { head.push_str(&format!("Content-Length: {}\r\n", body.len())); }
+                    head.push_str("\r\n");
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                    let _ = s.flush();
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn jsonl_sampled_stops_at_max_rows() {
+        let body: String = (0..100).map(|i| format!("{{\"n\":{i}}}\n")).collect();
+        let port = serve_n(body.into_bytes(), 1, true);
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_js_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("s.jsonl");
+        let n = download_jsonl_sampled(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10, 1_000_000).await.unwrap();
+        assert_eq!(n, 10);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap().lines().count(), 10);
+    }
+
+    #[tokio::test]
+    async fn jsonl_sampled_captures_trailing_line_without_newline() {
+        let port = serve_n(b"{\"a\":1}\n{\"a\":2}".to_vec(), 1, true); // 2nd line has no trailing \n
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_js2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("s.jsonl");
+        let n = download_jsonl_sampled(&client, &format!("http://127.0.0.1:{port}/"), &dest, 100, 1_000_000).await.unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap().lines().count(), 2);
+    }
+
+    #[test]
+    fn parquet_num_rows_reads_footer() {
+        use parquet::data_type::{ByteArray, ByteArrayType};
+        use parquet::file::properties::WriterProperties;
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::parser::parse_message_type;
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("kirby_pq_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.parquet");
+        let schema = parse_message_type("message s { REQUIRED BYTE_ARRAY x (UTF8); }").unwrap();
+        let props = Arc::new(WriterProperties::builder().build());
+        let file = std::fs::File::create(&path).unwrap();
+        let mut w = SerializedFileWriter::new(file, Arc::new(schema), props).unwrap();
+        let mut rg = w.next_row_group().unwrap();
+        let mut c = rg.next_column().unwrap().unwrap();
+        c.typed::<ByteArrayType>().write_batch(&[ByteArray::from("a"), ByteArray::from("b"), ByteArray::from("c")], None, None).unwrap();
+        c.close().unwrap();
+        rg.close().unwrap();
+        w.close().unwrap();
+        assert_eq!(parquet_num_rows(&path).unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn hf_parquet_urls_prefers_first_config_with_train() {
+        // emotion-shaped: two configs, both with a "train" split; BTreeMap key order → "split" first
+        let body = br#"{"split":{"test":["http://h/split/test/0.parquet"],"train":["http://h/split/train/0.parquet"]},"unsplit":{"train":["http://h/unsplit/train/0.parquet"]}}"#.to_vec();
+        let port = serve_n(body, 1, true);
+        let client = crate::net::build_client(None).unwrap();
+        let urls = hf_parquet_urls(&client, &format!("http://127.0.0.1:{port}"), "u/d").await.unwrap();
+        assert_eq!(urls, vec!["http://h/split/train/0.parquet".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn hf_parquet_urls_empty_on_404() {
+        // server closes with 404
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 1024]; let _ = s.read(&mut b);
+                let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let urls = hf_parquet_urls(&client, &format!("http://127.0.0.1:{port}"), "u/d").await.unwrap();
+        assert!(urls.is_empty());
     }
 }
