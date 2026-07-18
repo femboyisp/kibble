@@ -480,6 +480,146 @@ pub async fn fetch_hf_siblings(
     Ok(FetchResult { handler: handler.to_string(), files, bytes })
 }
 
+/// List a dataset's main-branch siblings as (rfilename, resolve-url) pairs (safe paths only).
+async fn hf_dataset_siblings(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+) -> std::io::Result<Vec<(String, String)>> {
+    let api = format!("{base}/api/datasets/{id}");
+    let meta = client
+        .get(&api)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| std::io::Error::other(format!("hf api failed for {api}: {e}")))?
+        .text()
+        .await
+        .map_err(|e| std::io::Error::other(format!("hf api read failed: {e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&meta)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let mut out = Vec::new();
+    if let Some(siblings) = v.get("siblings").and_then(|s| s.as_array()) {
+        for sib in siblings {
+            let Some(rfile) = sib.get("rfilename").and_then(|r| r.as_str()) else { continue };
+            if !is_safe_rel(Path::new(rfile)) {
+                continue;
+            }
+            out.push((rfile.to_string(), format!("{base}/datasets/{id}/resolve/main/{rfile}")));
+        }
+    }
+    Ok(out)
+}
+
+fn is_data_file(name: &str) -> bool {
+    matches!(
+        Path::new(name).extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).as_deref(),
+        Some("jsonl") | Some("parquet")
+    )
+}
+
+/// Download data-file (filename, url) pairs into `raw`, honoring `max_rows`: jsonl files stream and
+/// stop early, parquet files download whole then contribute their footer row-count; the loop stops
+/// pulling further files once the cap is reached. Returns (files, bytes).
+async fn download_data_capped(
+    client: &reqwest::Client,
+    pairs: &[(String, String)],
+    raw: &Path,
+    max_bytes: u64,
+    max_rows: Option<usize>,
+) -> std::io::Result<(usize, u64)> {
+    let mut pairs = pairs.to_vec();
+    pairs.sort();
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    let mut rows = 0usize;
+    for (fname, url) in &pairs {
+        if let Some(cap) = max_rows {
+            if rows >= cap {
+                break;
+            }
+        }
+        let dest = raw.join(fname);
+        let is_jsonl = matches!(
+            Path::new(fname).extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).as_deref(),
+            Some("jsonl")
+        );
+        match (is_jsonl, max_rows) {
+            (true, Some(cap)) => {
+                let n = download_jsonl_sampled(client, url, &dest, cap - rows, max_bytes).await?;
+                rows += n;
+                files += 1;
+                if let Ok(m) = dest.metadata() {
+                    bytes += m.len();
+                }
+            }
+            _ => {
+                let b = download_to_file(client, url, &dest, max_bytes).await?;
+                bytes += b;
+                files += 1;
+                if max_rows.is_some() {
+                    if let Ok(nr) = parquet_num_rows(&dest) {
+                        rows += nr.max(0) as usize;
+                    }
+                }
+            }
+        }
+    }
+    Ok((files, bytes))
+}
+
+/// Acquire an HF dataset: download main-branch siblings (non-data normally, data capped); if no data
+/// files landed, fall back to the parquet-convert branch; then normalize. Returns the fetch result,
+/// the normalize report, and the source branch ("main" | "refs/convert/parquet").
+#[allow(dead_code)]
+pub async fn acquire_dataset(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+    slug_dir: &Path,
+    max_bytes: u64,
+    max_rows: Option<usize>,
+    override_map: Option<&crate::normalize::ColumnMap>,
+) -> std::io::Result<(FetchResult, crate::normalize::NormalizeReport, String)> {
+    let raw = slug_dir.join("raw");
+    std::fs::create_dir_all(&raw)?;
+
+    let siblings = hf_dataset_siblings(client, base, id).await?;
+    let (data_pairs, other_pairs): (Vec<_>, Vec<_>) =
+        siblings.into_iter().partition(|(f, _)| is_data_file(f));
+
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    // non-data files (README, .txt, code) download whole — these carry raw-text/code datasets
+    for (fname, url) in &other_pairs {
+        let dest = raw.join(fname);
+        match download_to_file(client, url, &dest, max_bytes).await {
+            Ok(b) => { files += 1; bytes += b; }
+            Err(e) => eprintln!("kirby: skipping {url}: {e}"),
+        }
+    }
+    let (df, db) = download_data_capped(client, &data_pairs, &raw, max_bytes, max_rows).await?;
+    files += df;
+    bytes += db;
+
+    let mut source_branch = "main".to_string();
+    if crate::normalize::collect_data_files(&raw).is_empty() {
+        let urls = hf_parquet_urls(client, base, id).await?;
+        if !urls.is_empty() {
+            source_branch = "refs/convert/parquet".to_string();
+            let pairs: Vec<(String, String)> =
+                urls.into_iter().map(|u| (filename_from_url(&u), u)).collect();
+            let (df2, db2) = download_data_capped(client, &pairs, &raw, max_bytes, max_rows).await?;
+            files += df2;
+            bytes += db2;
+        }
+    }
+
+    let out = slug_dir.join("normalized").join("data.jsonl");
+    let report = crate::normalize::normalize_dataset(&raw, &out, override_map, max_rows)?;
+    Ok((FetchResult { handler: "hf-dataset".to_string(), files, bytes }, report, source_branch))
+}
+
 /// Stream a jsonl file, writing only the first `max_rows` complete lines to `dest`, then stop the
 /// HTTP transfer (drops the response). Returns the number of lines written. A final line with no
 /// trailing newline is captured if the stream ends before `max_rows` is reached. `max_bytes` caps
@@ -764,6 +904,9 @@ pub async fn stage_url(
 struct Manifest {
     source: String,
     id: String,
+    source_branch: String,
+    sampled: bool,
+    max_rows: Option<usize>,
     fetched_at: u64,
     detected_schema: String,
     columns: Vec<String>,
@@ -854,6 +997,9 @@ pub async fn run_fetch(
                 let manifest = Manifest {
                     source: url.to_string(),
                     id: hf.id.clone(),
+                    source_branch: "main".to_string(),
+                    sampled: false,
+                    max_rows: None,
                     fetched_at: epoch_secs(),
                     detected_schema: report.schema.label(),
                     columns: match &report.schema {
@@ -1551,5 +1697,98 @@ mod tests {
         let client = crate::net::build_client(None).unwrap();
         let urls = hf_parquet_urls(&client, &format!("http://127.0.0.1:{port}"), "u/d").await.unwrap();
         assert!(urls.is_empty());
+    }
+
+    // Multi-endpoint HF mock: /api/datasets/{id} lists siblings; /resolve/main/<f> serves file bodies;
+    // /api/datasets/{id}/parquet serves the convert listing; convert file URLs serve parquet bytes.
+    #[tokio::test]
+    async fn acquire_dataset_main_branch_jsonl() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..6 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024]; let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/api/datasets/u/d/parquet") {
+                        b"{}".to_vec()
+                    } else if req.contains("/api/datasets/u/d") {
+                        br#"{"siblings":[{"rfilename":"train.jsonl"},{"rfilename":"README.md"}]}"#.to_vec()
+                    } else if req.contains("/resolve/main/train.jsonl") {
+                        b"{\"prompt\":\"q1\",\"response\":\"a1\"}\n{\"prompt\":\"q2\",\"response\":\"a2\"}\n".to_vec()
+                    } else {
+                        b"readme".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()); let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_acq_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (fr, report, branch) = acquire_dataset(&client, &format!("http://127.0.0.1:{port}"), "u/d", &dir, 1_000_000, None, None).await.unwrap();
+        assert_eq!(branch, "main");
+        assert_eq!(report.rows_out, 2);
+        assert_eq!(report.schema.label(), "prompt-response");
+        assert!(fr.files >= 1);
+        assert!(dir.join("raw/train.jsonl").exists());
+        assert!(dir.join("normalized/data.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn acquire_dataset_falls_back_to_parquet_convert() {
+        use std::net::TcpListener;
+        // pre-build the parquet bytes the convert URL will serve
+        let pqbytes = {
+            use parquet::data_type::{ByteArray, ByteArrayType};
+            use parquet::file::properties::WriterProperties;
+            use parquet::file::writer::SerializedFileWriter;
+            use parquet::schema::parser::parse_message_type;
+            use std::sync::Arc;
+            let tmp = std::env::temp_dir().join(format!("kirby_acqpq_{}.parquet", std::process::id()));
+            let schema = parse_message_type("message s { REQUIRED BYTE_ARRAY prompt (UTF8); REQUIRED BYTE_ARRAY response (UTF8); }").unwrap();
+            let props = Arc::new(WriterProperties::builder().build());
+            let f = std::fs::File::create(&tmp).unwrap();
+            let mut w = SerializedFileWriter::new(f, Arc::new(schema), props).unwrap();
+            let mut rg = w.next_row_group().unwrap();
+            let mut c = rg.next_column().unwrap().unwrap();
+            c.typed::<ByteArrayType>().write_batch(&[ByteArray::from("q1"), ByteArray::from("q2")], None, None).unwrap();
+            c.close().unwrap();
+            let mut c = rg.next_column().unwrap().unwrap();
+            c.typed::<ByteArrayType>().write_batch(&[ByteArray::from("a1"), ByteArray::from("a2")], None, None).unwrap();
+            c.close().unwrap();
+            rg.close().unwrap(); w.close().unwrap();
+            std::fs::read(&tmp).unwrap()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..6 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut b = [0u8; 1024]; let n = s.read(&mut b).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&b[..n]);
+                    let body: Vec<u8> = if req.contains("/api/datasets/u/d/parquet") {
+                        format!("{{\"default\":{{\"train\":[\"http://127.0.0.1:{port}/cvt/train/0.parquet\"]}}}}").into_bytes()
+                    } else if req.contains("/api/datasets/u/d") {
+                        br#"{"siblings":[{"rfilename":"README.md"}]}"#.to_vec()
+                    } else if req.contains("/cvt/train/0.parquet") {
+                        pqbytes.clone()
+                    } else {
+                        b"readme".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()); let _ = s.write_all(&body);
+                }
+            }
+        });
+        let client = crate::net::build_client(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("kirby_acq2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (_fr, report, branch) = acquire_dataset(&client, &format!("http://127.0.0.1:{port}"), "u/d", &dir, 10_000_000, None, None).await.unwrap();
+        assert_eq!(branch, "refs/convert/parquet");
+        assert_eq!(report.rows_out, 2);
+        assert!(dir.join("raw/0.parquet").exists());
     }
 }
