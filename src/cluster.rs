@@ -119,9 +119,28 @@ fn is_stopword(term: &str) -> bool {
     STOPWORDS.contains(&term)
 }
 
+/// A token worth using as a topic-label term: at least 3 chars, not a pure number, not a
+/// hex/address literal, and not majority-digits. Filters the tokenization noise (`0`, `i`, `td`,
+/// `0x0008`, `2024`) that otherwise dominates TF-IDF and produces junk labels, while keeping short
+/// tech terms (tcp, bgp, i2p, gan).
+fn is_meaningful_term(tok: &str) -> bool {
+    let n = tok.chars().count();
+    if n < 3 {
+        return false;
+    }
+    if tok.starts_with("0x") {
+        return false;
+    }
+    let digits = tok.chars().filter(|c| c.is_ascii_digit()).count();
+    if digits == n {
+        return false; // pure number
+    }
+    digits * 2 < n // reject majority-digit tokens
+}
+
 /// Label each cluster by its top distinctive terms (frequent in-cluster, rare
-/// across clusters). Stopwords are filtered so grammar particles never dominate.
-/// Deterministic. Empty cluster → `topic-<c>`.
+/// across clusters). Stopwords and tokenization noise are filtered so grammar particles
+/// and digit/hex fragments never dominate. Deterministic. Empty cluster → `topic-<c>`.
 pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<String> {
     let mut cluster_tf: Vec<HashMap<String, usize>> = vec![HashMap::new(); k];
     let mut term_clusters: HashMap<String, HashSet<usize>> = HashMap::new();
@@ -131,7 +150,7 @@ pub fn label_clusters(texts: &[String], assignment: &[usize], k: usize) -> Vec<S
             continue;
         }
         for tok in crate::bm25::tokenize(t) {
-            if is_stopword(&tok) {
+            if is_stopword(&tok) || !is_meaningful_term(&tok) {
                 continue;
             }
             *cluster_tf[c].entry(tok.clone()).or_insert(0) += 1;
@@ -163,7 +182,7 @@ fn build_label_prompt(labels: &[String], samples: &[String]) -> String {
     );
     for (i, (l, s)) in labels.iter().zip(samples.iter()).enumerate() {
         let terms = l.replace('-', ", ");
-        let sample: String = s.chars().take(120).collect::<String>().replace('\n', " ");
+        let sample: String = s.chars().take(300).collect::<String>().replace('\n', " ");
         p.push_str(&format!("Topic {}: key terms: {}; sample: {}\n", i + 1, terms, sample));
     }
     p
@@ -231,7 +250,7 @@ fn build_hier_label_prompt(labels: &[String], samples: &[String]) -> String {
     );
     for (i, (l, s)) in labels.iter().zip(samples.iter()).enumerate() {
         let terms = l.replace('-', ", ");
-        let sample: String = s.chars().take(120).collect::<String>().replace('\n', " ");
+        let sample: String = s.chars().take(300).collect::<String>().replace('\n', " ");
         p.push_str(&format!("Topic {}: key terms: {}; sample: {}\n", i + 1, terms, sample));
     }
     p
@@ -548,6 +567,40 @@ mod tests {
             for term in label.split('-') {
                 assert!(!is_stopword(term), "stopword {term:?} in label {label:?}");
             }
+        }
+    }
+
+    #[test]
+    fn labels_drop_numeric_hex_and_short_noise() {
+        // cluster 0's real theme is "syscall/reserved" buried under digit/short/hex noise;
+        // cluster 1's is "malloc/struct". Noise tokens must not surface as label terms.
+        let texts = vec![
+            "0 1 i td 0x0008 syscall syscall reserved zend".to_string(),
+            "2 3 br 6 syscall reserved zend zend".to_string(),
+            "s o i 99 malloc malloc struct pointer heap".to_string(),
+            "1 0 42 malloc struct struct heap".to_string(),
+        ];
+        let assignment = vec![0, 0, 1, 1];
+        let labels = label_clusters(&texts, &assignment, 2);
+        for label in &labels {
+            for term in label.split('-') {
+                assert!(term.chars().count() >= 3, "short token {term:?} in {label:?}");
+                assert!(!term.chars().all(|c| c.is_ascii_digit()), "numeric token {term:?} in {label:?}");
+                assert!(!term.starts_with("0x"), "hex token {term:?} in {label:?}");
+            }
+        }
+        assert!(labels[0].contains("syscall") || labels[0].contains("reserved") || labels[0].contains("zend"), "got {:?}", labels[0]);
+        assert!(labels[1].contains("malloc") || labels[1].contains("struct"), "got {:?}", labels[1]);
+    }
+
+    #[test]
+    fn meaningful_term_keeps_short_tech_terms() {
+        // real 3-char tech terms must survive (tcp, bgp, i2p, gan)
+        for t in ["tcp", "bgp", "i2p", "gan", "syscall", "malloc"] {
+            assert!(is_meaningful_term(t), "{t} should be kept");
+        }
+        for t in ["0", "1", "i", "td", "br", "s", "0x0008", "2024", "42"] {
+            assert!(!is_meaningful_term(t), "{t} should be dropped");
         }
     }
 
