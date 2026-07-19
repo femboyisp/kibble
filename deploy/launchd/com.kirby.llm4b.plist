@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.kirby.llm4b</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/zoa/.venv-vllm-metal/bin/mlx_lm.server</string>
+    <string>--model</string><string>janxin/Huihui-Qwen3.5-4B-Claude-4.6-Opus-abliterated-mlx-oQ4e</string>
+    <string>--host</string><string>0.0.0.0</string><string>--port</string><string>8001</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/zoa/Library/Logs/kirby-llm4b.log</string>
+  <key>StandardErrorPath</key><string>/Users/zoa/Library/Logs/kirby-llm4b.log</string>
+</dict></plist>
