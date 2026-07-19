@@ -225,7 +225,7 @@ pub async fn apply_llm_labels(cfg: &crate::config::KirbyConfig, result: &mut Clu
         Err(e) => { eprintln!("kirby: LLM labels skipped ({e}) — keeping term labels"); return; }
     };
     let key = crate::llm::env_key(&["ASK_API_KEY", "OPENAI_API_KEY"]);
-    match crate::llm::chat_turn(&client, &cfg.ask.base_url, &cfg.ask.model, &key, &messages, None, 0.0, cfg.ask.max_tokens).await {
+    match crate::llm::chat_turn(&client, &cfg.ask.base_url, &cfg.ask.model, &key, &messages, None, crate::llm::Sampling::recommended(0.0, cfg.ask.max_tokens)).await {
         Ok((Some(content), ..)) => match parse_labels(&content, result.labels.len()) {
             Some(names) => result.labels = names,
             None => eprintln!("kirby: LLM labels skipped (unparseable response) — keeping term labels"),
@@ -270,7 +270,7 @@ pub async fn hier_labels(cfg: &crate::config::KirbyConfig, term_labels: &[String
     ];
     let client = crate::net::build_client(cfg.network.proxy.as_deref()).ok()?;
     let key = crate::llm::env_key(&["ASK_API_KEY", "OPENAI_API_KEY"]);
-    match crate::llm::chat_turn(&client, &cfg.ask.base_url, &cfg.ask.model, &key, &messages, None, 0.0, cfg.ask.max_tokens).await {
+    match crate::llm::chat_turn(&client, &cfg.ask.base_url, &cfg.ask.model, &key, &messages, None, crate::llm::Sampling::recommended(0.0, cfg.ask.max_tokens)).await {
         Ok((Some(content), ..)) => parse_labels(&content, term_labels.len()),
         _ => None,
     }
