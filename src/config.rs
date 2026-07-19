@@ -472,6 +472,9 @@ pub struct BenchConfig {
 fn d_ask_model() -> String { "kirby-style".into() }
 fn d_ask_temp() -> f64 { 0.2 }
 fn d_ask_max_tokens() -> usize { 1024 }
+fn d_ask_top_p() -> f64 { 0.95 }
+fn d_ask_top_k() -> usize { 20 }
+fn d_ask_rep_penalty() -> f64 { 1.05 }
 fn d_ask_k() -> usize { 6 }
 fn d_ask_rounds() -> usize { 3 }
 fn d_ask_stream() -> bool { true }
@@ -482,13 +485,16 @@ pub struct AskConfig {
     #[serde(default = "d_ask_model")] pub model: String,
     #[serde(default = "d_ask_temp")] pub temperature: f64,
     #[serde(default = "d_ask_max_tokens")] pub max_tokens: usize,
+    #[serde(default = "d_ask_top_p")] pub top_p: f64,
+    #[serde(default = "d_ask_top_k")] pub top_k: usize,
+    #[serde(default = "d_ask_rep_penalty")] pub repetition_penalty: f64,
     #[serde(default = "d_ask_k")] pub k: usize,
     #[serde(default = "d_ask_rounds")] pub max_rounds: usize,
     #[serde(default = "d_ask_stream")] pub stream: bool,
 }
 impl Default for AskConfig {
     fn default() -> Self {
-        AskConfig { base_url: String::new(), model: d_ask_model(), temperature: d_ask_temp(), max_tokens: d_ask_max_tokens(), k: d_ask_k(), max_rounds: d_ask_rounds(), stream: d_ask_stream() }
+        AskConfig { base_url: String::new(), model: d_ask_model(), temperature: d_ask_temp(), max_tokens: d_ask_max_tokens(), top_p: d_ask_top_p(), top_k: d_ask_top_k(), repetition_penalty: d_ask_rep_penalty(), k: d_ask_k(), max_rounds: d_ask_rounds(), stream: d_ask_stream() }
     }
 }
 

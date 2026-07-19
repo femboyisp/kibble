@@ -82,8 +82,7 @@ pub struct EndpointChat {
     base_url: String,
     model: String,
     key: String,
-    temperature: f64,
-    max_tokens: usize,
+    sampling: crate::llm::Sampling,
     mode: StreamMode,
 }
 impl EndpointChat {
@@ -94,8 +93,10 @@ impl EndpointChat {
             base_url: cfg.base_url.clone(),
             model: cfg.model.clone(),
             key: crate::llm::env_key(&["ASK_API_KEY", "OPENAI_API_KEY"]),
-            temperature: cfg.temperature,
-            max_tokens: cfg.max_tokens,
+            sampling: crate::llm::Sampling {
+                temperature: cfg.temperature, max_tokens: cfg.max_tokens,
+                top_p: cfg.top_p, top_k: cfg.top_k, repetition_penalty: cfg.repetition_penalty,
+            },
             mode,
         })
     }
@@ -108,7 +109,7 @@ impl Chat for EndpointChat {
             let held = RefCell::new(String::new());
             let live = RefCell::new(false);
             let (content, calls) = crate::llm::chat_turn_stream(
-                &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.temperature, self.max_tokens,
+                &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.sampling,
                 |piece| {
                     if *live.borrow() { emit_piece(self.mode, piece); return; }
                     held.borrow_mut().push_str(piece);
@@ -127,7 +128,7 @@ impl Chat for EndpointChat {
             Ok((content, calls))
         } else {
             let (content, calls, _tok, _ms) = crate::llm::chat_turn(
-                &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.temperature, self.max_tokens,
+                &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.sampling,
             ).await?;
             Ok((content, calls))
         }

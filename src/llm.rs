@@ -9,15 +9,38 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
+/// Sampling parameters for one chat turn. `top_p`/`top_k`/`repetition_penalty`
+/// are sent on every request: plain temperature sampling drives thinking models
+/// (Qwen3.5 / Qwythos) into repetition loops, so nucleus+top-k plus a light
+/// repetition penalty is the model's designed operating point. Servers that
+/// don't recognise `top_k`/`repetition_penalty` (strict OpenAI) ignore them.
+#[derive(Clone, Copy)]
+pub struct Sampling {
+    pub temperature: f64,
+    pub max_tokens: usize,
+    pub top_p: f64,
+    pub top_k: usize,
+    pub repetition_penalty: f64,
+}
+impl Sampling {
+    /// Recommended sampling for Qwen3.5-family models at the given
+    /// temperature/token budget (top_p 0.95, top_k 20, repetition_penalty 1.05).
+    pub fn recommended(temperature: f64, max_tokens: usize) -> Self {
+        Sampling { temperature, max_tokens, top_p: 0.95, top_k: 20, repetition_penalty: 1.05 }
+    }
+}
+
 /// One `/chat/completions` turn. Returns (message content, tool calls,
 /// completion tokens, elapsed ms). Sends `tools` with `tool_choice:"auto"` when present.
 #[allow(clippy::too_many_arguments)]
 pub async fn chat_turn(
     client: &reqwest::Client, base_url: &str, model: &str, key: &str,
     messages: &[serde_json::Value], tools: Option<&serde_json::Value>,
-    temperature: f64, max_tokens: usize,
+    sampling: Sampling,
 ) -> std::io::Result<(Option<String>, Vec<ToolCall>, usize, u128)> {
-    let mut body = serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens});
+    let mut body = serde_json::json!({"model":model,"messages":messages,
+        "temperature":sampling.temperature,"max_tokens":sampling.max_tokens,
+        "top_p":sampling.top_p,"top_k":sampling.top_k,"repetition_penalty":sampling.repetition_penalty});
     if let Some(t) = tools {
         body["tools"] = t.clone();
         body["tool_choice"] = serde_json::json!("auto");
@@ -55,9 +78,11 @@ pub async fn chat_turn(
 pub async fn chat_turn_stream<F: FnMut(&str)>(
     client: &reqwest::Client, base_url: &str, model: &str, key: &str,
     messages: &[serde_json::Value], tools: Option<&serde_json::Value>,
-    temperature: f64, max_tokens: usize, mut on_content: F,
+    sampling: Sampling, mut on_content: F,
 ) -> std::io::Result<(Option<String>, Vec<ToolCall>)> {
-    let mut body = serde_json::json!({"model":model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens,"stream":true});
+    let mut body = serde_json::json!({"model":model,"messages":messages,
+        "temperature":sampling.temperature,"max_tokens":sampling.max_tokens,
+        "top_p":sampling.top_p,"top_k":sampling.top_k,"repetition_penalty":sampling.repetition_penalty,"stream":true});
     if let Some(t) = tools {
         body["tools"] = t.clone();
         body["tool_choice"] = serde_json::json!("auto");
@@ -159,12 +184,40 @@ mod tests {
             s.write_all(resp.as_bytes()).await.unwrap();
         });
         let client = reqwest::Client::new();
-        let (content, calls, _tok, _ms) = chat_turn(&client, &format!("http://{addr}/v1"), "m", "", &[serde_json::json!({"role":"user","content":"hi"})], None, 0.0, 64).await.unwrap();
+        let (content, calls, _tok, _ms) = chat_turn(&client, &format!("http://{addr}/v1"), "m", "", &[serde_json::json!({"role":"user","content":"hi"})], None, Sampling::recommended(0.0, 64)).await.unwrap();
         server.await.unwrap();
         assert!(content.is_none());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "search_corpus");
         assert!(calls[0].arguments.contains("fox"));
+    }
+
+    #[tokio::test]
+    async fn chat_turn_sends_sampling_params() {
+        // The request body must carry top_p/top_k/repetition_penalty — without them,
+        // thinking models loop. Capture the raw request and assert the fields are present.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut b = vec![0u8; 8192];
+            let n = s.read(&mut b).await.unwrap();
+            let req = String::from_utf8_lossy(&b[..n]).to_string();
+            let json = r#"{"choices":[{"message":{"content":"ok"}}],"usage":{"completion_tokens":1}}"#;
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json);
+            s.write_all(resp.as_bytes()).await.unwrap();
+            req
+        });
+        let client = reqwest::Client::new();
+        let sampling = Sampling { temperature: 0.6, max_tokens: 128, top_p: 0.9, top_k: 25, repetition_penalty: 1.07 };
+        let _ = chat_turn(&client, &format!("http://{addr}/v1"), "m", "", &[serde_json::json!({"role":"user","content":"hi"})], None, sampling).await.unwrap();
+        let req = server.await.unwrap();
+        let body = req.split("\r\n\r\n").nth(1).expect("request body");
+        let v: serde_json::Value = serde_json::from_str(body).expect("body is json");
+        assert_eq!(v["top_p"], serde_json::json!(0.9));
+        assert_eq!(v["top_k"], serde_json::json!(25));
+        assert_eq!(v["repetition_penalty"], serde_json::json!(1.07));
     }
 
     // Serve one canned HTTP response body on a fresh loopback port; returns "http://127.0.0.1:PORT".
@@ -197,7 +250,7 @@ mod tests {
         let client = reqwest::Client::new();
         let mut pieces: Vec<String> = Vec::new();
         let (content, calls) = chat_turn_stream(
-            &client, &base, "m", "", &[serde_json::json!({"role":"user","content":"hi"})], None, 0.0, 64,
+            &client, &base, "m", "", &[serde_json::json!({"role":"user","content":"hi"})], None, Sampling::recommended(0.0, 64),
             |p| pieces.push(p.to_string()),
         ).await.unwrap();
         assert_eq!(pieces, vec!["Hello".to_string(), " world".to_string()]);
@@ -217,7 +270,7 @@ mod tests {
         ).to_string();
         let base = mock_sse(body);
         let client = reqwest::Client::new();
-        let (content, _) = chat_turn_stream(&client, &base, "m", "", &[serde_json::json!({"role":"user","content":"x"})], None, 0.0, 64, |_| {}).await.unwrap();
+        let (content, _) = chat_turn_stream(&client, &base, "m", "", &[serde_json::json!({"role":"user","content":"x"})], None, Sampling::recommended(0.0, 64), |_| {}).await.unwrap();
         assert_eq!(content.as_deref(), Some("café 日本語"));
     }
 }

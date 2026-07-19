@@ -114,7 +114,7 @@ async fn chat_complete(
     let mut messages = Vec::new();
     if let Some(s) = system { messages.push(serde_json::json!({"role":"system","content":s})); }
     messages.push(serde_json::json!({"role":"user","content":prompt}));
-    let (content, _calls, tokens, ms) = chat_turn(client, base_url, model, key, &messages, None, temperature, max_tokens).await?;
+    let (content, _calls, tokens, ms) = chat_turn(client, base_url, model, key, &messages, None, crate::llm::Sampling::recommended(temperature, max_tokens)).await?;
     Ok((content.unwrap_or_default(), tokens, ms))
 }
 
@@ -133,13 +133,13 @@ async fn run_research_case(
         let (content, calls) = if stream {
             let t = std::time::Instant::now();
             let out = crate::llm::chat_turn_stream(
-                client, base_url, model, key, &messages, Some(&tools), temperature, max_tokens,
+                client, base_url, model, key, &messages, Some(&tools), crate::llm::Sampling::recommended(temperature, max_tokens),
                 |piece| { eprint!("{piece}"); },
             ).await?;
             model_ms += t.elapsed().as_millis();
             out
         } else {
-            let (content, calls, _tok, ms) = chat_turn(client, base_url, model, key, &messages, Some(&tools), temperature, max_tokens).await?;
+            let (content, calls, _tok, ms) = chat_turn(client, base_url, model, key, &messages, Some(&tools), crate::llm::Sampling::recommended(temperature, max_tokens)).await?;
             model_ms += ms;
             (content, calls)
         };
@@ -320,7 +320,7 @@ mod tests {
         // tool-call response
         let base = mock_tool_call(1);
         let msgs = vec![serde_json::json!({"role":"user","content":"hi"})];
-        let (content, calls, _t, _ms) = chat_turn(&client, &base, "m", "", &msgs, Some(&web_tools()), 0.0, 128).await.unwrap();
+        let (content, calls, _t, _ms) = chat_turn(&client, &base, "m", "", &msgs, Some(&web_tools()), crate::llm::Sampling::recommended(0.0, 128)).await.unwrap();
         assert!(content.is_none());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "web_search");
