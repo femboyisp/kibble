@@ -122,6 +122,14 @@ model = "janxin/Huihui-Qwen3.5-4B-Claude-4.6-Opus-abliterated-mlx-oQ4e"
 max_tokens = 1500          # thinking model: needs room for reasoning + the JSON/content
 k = 8
 
+[web]
+# Perplexity-style web augmentation for `kirby ask --web`: web_search hits this
+# SearXNG JSON API, then fetch_page reads a promising result; web passages are
+# cited [n] alongside corpus passages. `default=false` → off unless --web is passed.
+base_url = "https://xng.castletcp.com"
+default = false
+max_results = 5
+
 [classify]
 enabled = true              # Spec B re-enabled (LLM timeout #53 makes it safe)
 
