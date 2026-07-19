@@ -1,0 +1,166 @@
+# KIRBY run config — build an SFT dataset from the OCR'd security/systems corpus
+# (38 PDFs from /mnt/castletcp/docs/public), cluster/rebalance/classify against the
+# hack-mini backends, and tune -> Qwythos-9B-v2 (Kaggle).
+#
+# Storage: data/{ingest,datasets,research} are symlinked to /mnt/castletcp/archive/*.
+# Backends: embed :8090 (nomic, up), ocr :8091 (up), LLM :8000 (Qwythos, once served).
+
+# ---- KNOWLEDGE / capability corpus ----
+[[source]]
+path = "data/ingest/pdfs-public"          # OCR'd security/systems books
+name = "security-books"
+type = "files"
+system_prompt = "You are an expert in systems security, networking, exploitation, reverse engineering, and low-level programming. Answer accurately and technically, with correct, current details."
+
+[[source]]
+path = "data/ingest/knowledge-crawls"     # crawled security blogs / writeups / OWASP / phrack
+name = "security-writeups"
+type = "files"
+system_prompt = "You are an expert in offensive security, CTFs, exploitation, and pentest tradecraft. Answer with accurate, practical technique."
+
+[[source]]
+path = "data/ingest/sampled/textfiles-com"   # sampled ~600 of 16.5k (quality lead: PDFs/writeups)
+name = "textfiles-archive"
+type = "files"
+system_prompt = "You are steeped in hacker, phreaking, and early-computing culture and lore. Answer knowledgeably and in the spirit of the scene."
+
+[[source]]
+path = "data/code-sample"                 # 14 substantial repos (~7.6k code files) staged LOCAL for a fast scan
+name = "code-repos"
+type = "codebase"
+system_prompt = "You are an expert programmer across Rust, Go, C, Python, and shell. Write correct, idiomatic, secure code."
+
+# ---- VOICE / style corpus ----
+[[source]]
+path = "data/ingest/sampled/textfiles-voice"  # sampled ~600 of 110k local textfiles
+name = "textfiles-voice"
+type = "files"
+system_prompt = "Write in a nerdy, irreverent hacker voice."
+
+[[source]]
+path = "data/raw/local/twitter"           # 6187 tweets parsed from the X export (kirby ingest twitter)
+name = "my-tweets"
+type = "files"
+system_prompt = "Write in my personal voice: terse, technical, a little unhinged."
+
+[[source]]
+path = "data/textfiles-voice-plus"        # ~6060 zines/humor/fun textfiles (cuteskunk + humor + fun) — grown voice corpus
+name = "textfiles-voice-plus"
+type = "files"
+system_prompt = "Write in a nerdy, irreverent hacker/zine voice."
+
+[[source]]
+path = "data/jargon-text"                 # the Jargon File (hacker lexicon/koans/essays); short term-defs filter out, culture pieces stay
+name = "jargon-file"
+type = "files"
+system_prompt = "You are steeped in hacker lore and the Jargon File. Answer in the spirit of the scene."
+
+
+[[source]]
+path = "data/ingest/style/spacehey"       # personal blog posts — writing style/structure
+name = "my-blog"
+type = "files"
+system_prompt = "Write in my personal voice: informal, technical, a little irreverent."
+
+# ---- fetched HF datasets (kirby fetch, v1.1) — all capability-themed ----
+[[source]]
+path = "data/datasets/Prompt-Routing-Dataset/normalized"   # 992 prompt->full_answer reasoning traces (pair auto)
+name = "prompt-routing"
+type = "dataset"
+system_prompt = "You are a precise technical reasoner. Think step by step, then answer accurately."
+
+[[source]]
+path = "data/datasets/stackoverflow_linux/normalized"      # 300 Linux Q&A (via convert-branch)
+name = "stackoverflow-linux"
+type = "dataset"
+system_prompt = "You are a Linux systems expert. Answer practically and correctly."
+
+[[source]]
+path = "data/datasets/KALI_LINUX_TOOLKIT_DATASET/normalized"  # 790 NL-intent -> Kali command (via --map)
+name = "kali-tools"
+type = "dataset"
+system_prompt = "You are a penetration-testing expert. Give the correct Kali/Linux command for the task."
+
+[[source]]
+path = "data/datasets/linux_man_pages_library/raw"         # man-page reference text (files source)
+name = "linux-man-pages"
+type = "files"
+system_prompt = "You are a Linux reference expert, versed in the man pages."
+
+[index]
+# Retrieval/RAG corpus — KNOWLEDGE ONLY (books, writeups, textfiles-archive, man pages).
+# Voice sources (tweets/blog/jargon) are deliberately excluded: a tweet cited as grounding
+# for a factual answer is noise. Code-repos held out for now (7.6k files, marginal RAG value).
+sources = [
+  "data/ingest/pdfs-public",
+  "data/ingest/knowledge-crawls",
+  "data/ingest/sampled/textfiles-com",
+  "data/datasets/linux_man_pages_library/raw",
+]
+
+[understand.embed]
+base_url = "http://10.0.0.16:8090/v1"
+model = "nomic"
+
+[cluster]
+k = 16
+enabled = true              # re-enabled: embed truncation (#52) fixed, LLM timeout (#53) fixed
+rebalance = true            # inline topic rebalancing — caps any topic at max_topic_share
+max_topic_share = 0.20
+llm_labels = true           # LLM-named topics (now safe: 300s timeout can't hang)
+min_cluster_size = 2        # merge degenerate size-1 topics (#43)
+
+[eval]
+semantic = false
+
+[ask]
+base_url = "http://10.0.0.16:8000/v1"
+# Pipeline helper LLM (cluster labels / classify names / ask). NOT the train target:
+# Qwythos-9B-v2 is a qwen3_5 VLM the pinned mlx-vlm can't serve yet, and it's what we're
+# building a dataset to fine-tune anyway. Served: 4B Huihui (thinking model — headroom below).
+model = "janxin/Huihui-Qwen3.5-4B-Claude-4.6-Opus-abliterated-mlx-oQ4e"
+max_tokens = 1500          # thinking model: needs room for reasoning + the JSON/content
+k = 8
+
+[classify]
+enabled = true              # Spec B re-enabled (LLM timeout #53 makes it safe)
+
+[tune]
+model = "empero-ai/Qwythos-9B-v2"
+smoke_rows = 5
+
+[[tune.phase]]
+name = "phase1-capability"
+sources = ["security-books", "security-writeups", "textfiles-archive", "code-repos", "prompt-routing", "stackoverflow-linux", "kali-tools", "linux-man-pages"]
+max_steps = 700
+
+[[tune.phase]]
+name = "phase2-personality"
+sources = ["my-blog", "textfiles-voice", "textfiles-voice-plus", "jargon-file", "twitter"]   # tweets land under raw-pile name 'twitter'
+max_steps = 400
+
+[extract.ocr]
+base_url = "http://10.0.0.16:8091/v1"
+model = "unlimited-ocr"
+
+[pack]
+name = "kuro-v0.2"
+staging = "kaggle/dataset-staging"
+splits = ["train", "valid"]
+
+[[pack.include]]
+src = "data/tune/sprint"
+dest = "sprint"
+
+[[pack.include]]
+src = "../kaggle/dataset-staging/style-lora/scripts"   # train_kaggle.py, unsloth_model.py, dataset_config.py, find_dataset.py
+dest = "scripts"
+
+[[pack.include]]
+src = "data/tune/config.yaml"                          # overlay MY Qwythos+kuro config over the template
+dest = "scripts/config.yaml"
+
+[pack.metadata]
+id = "vxfemboy/kuro-v0-2"
+title = "Kuro v0.2 — security knowledge + hacker-voice SFT (Qwythos-9B-v2 base)"
+license = "other"
