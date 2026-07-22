@@ -6,6 +6,7 @@ edition = "2021"
 [[bin]]
 name = "kirby"
 path = "src/main.rs"
+required-features = ["full"]
 
 [lib]
 name = "kirby"
@@ -16,22 +17,27 @@ clap = { version = "4", features = ["derive"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-parquet = { version = "59", default-features = false, features = ["snap", "zstd", "brotli", "lz4", "flate2-rust_backend", "json"] }
+parquet = { version = "59", default-features = false, features = ["snap", "zstd", "brotli", "lz4", "flate2-rust_backend", "json"], optional = true }
 serde_yaml = "0.9"
 sha2 = "0.10"
 md-5 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-std", "io-util"] }
-axum = "0.8"
-tower = { version = "0.5", features = ["util"] }
+axum = { version = "0.8", optional = true }
+tower = { version = "0.5", features = ["util"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "socks", "multipart"] }
 toml = "0.8"
 scraper = "0.20"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-tar = "0.4"
-flate2 = "1"
-aes = "0.9"
+zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+tar = { version = "0.4", optional = true }
+flate2 = { version = "1", optional = true }
+aes = { version = "0.9", optional = true }
 base64 = "0.22"
-pdf-extract = "0.12"
+pdf-extract = { version = "0.12", optional = true }
+
+[features]
+default = ["full"]
+retrieval = []
+full = ["retrieval", "dep:parquet", "dep:axum", "dep:tower", "dep:pdf-extract", "dep:tar", "dep:flate2", "dep:aes", "dep:zip"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

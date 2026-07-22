@@ -229,12 +229,12 @@ pub async fn run_crawl(
     let client = crate::net::build_client_ua(proxy.as_deref(), &cfg.user_agent)
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
 
-    let seed_host = crate::serve::url_host(seed).unwrap_or_default();
+    let seed_host = crate::net::url_host(seed).unwrap_or_default();
     let disallowed = if cfg.respect_robots {
         match origin(seed) {
             Some(o) => {
                 let robots_url = format!("{o}/robots.txt");
-                if crate::serve::url_is_allowed(&robots_url, &cfg.allow_hosts).is_ok() {
+                if crate::net::url_is_allowed(&robots_url, &cfg.allow_hosts).is_ok() {
                     match crate::web::fetch_url_capped(&client, &robots_url, 100_000).await {
                         Ok(txt) => parse_robots(&txt, &cfg.user_agent),
                         Err(_) => Vec::new(),
@@ -262,7 +262,7 @@ pub async fn run_crawl(
 
     while let Some((url, d)) = queue.pop_front() {
         if pages >= max_pages { break; }
-        if crate::serve::url_is_allowed(&url, &cfg.allow_hosts).is_err() { skipped += 1; continue; }
+        if crate::net::url_is_allowed(&url, &cfg.allow_hosts).is_err() { skipped += 1; continue; }
         let path = url.split("://").nth(1).and_then(|r| r.find('/').map(|i| r[i..].to_string())).unwrap_or_else(|| "/".to_string());
         if !robots_allows(&disallowed, &path) { skipped += 1; continue; }
         let html = match crate::web::fetch_url_capped(&client, &url, cfg.max_bytes).await {
@@ -276,7 +276,7 @@ pub async fn run_crawl(
         pages += 1;
         if d < max_depth {
             for link in extract_links(&html, &url) {
-                let host_ok = !same_host || crate::serve::url_host(&link).as_deref() == Some(seed_host.as_str());
+                let host_ok = !same_host || crate::net::url_host(&link).as_deref() == Some(seed_host.as_str());
                 if host_ok && visited.insert(normalize_url(&link)) {
                     queue.push_back((link, d + 1));
                 }

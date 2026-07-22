@@ -638,10 +638,17 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
                     Choice::Provide => {
                         let src = read_line("  path or URL: ");
                         if src.starts_with("http://") || src.starts_with("https://") {
-                            if let Err(e) = crate::fetch::run_fetch(repo_root, &src, None, None, None).await {
-                                println!("  fetch failed: {e}");
+                            #[cfg(feature = "full")]
+                            {
+                                if let Err(e) = crate::fetch::run_fetch(repo_root, &src, None, None, None).await {
+                                    println!("  fetch failed: {e}");
+                                }
+                                crate::index::build_index(repo_root, None).await?;
                             }
-                            crate::index::build_index(repo_root, None).await?;
+                            #[cfg(not(feature = "full"))]
+                            {
+                                println!("  URL fetch needs the full build; provide a local path instead.");
+                            }
                         } else {
                             crate::index::build_index(repo_root, Some(Path::new(&src))).await?;
                         }

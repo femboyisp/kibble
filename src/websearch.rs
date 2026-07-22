@@ -112,7 +112,7 @@ pub async fn web_search(client: &reqwest::Client, base_url: Option<&str>, max_re
 
 /// SSRF-guarded, byte/char-capped main-text fetch.
 pub async fn fetch_page(client: &reqwest::Client, url: &str, allow_hosts: &[String], max_bytes: u64, max_chars: usize) -> String {
-    if let Err(e) = crate::serve::url_is_allowed(url, allow_hosts) {
+    if let Err(e) = crate::net::url_is_allowed(url, allow_hosts) {
         return format!("Blocked: {e}");
     }
     match crate::web::fetch_url_capped(client, url, max_bytes).await {

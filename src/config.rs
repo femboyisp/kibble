@@ -676,9 +676,11 @@ pub fn detect_type(path: &str, explicit: Option<&str>) -> SourceType {
                 let ep = entry.path();
                 if ep.is_file() {
                     if let Some(name) = ep.file_name().and_then(|n| n.to_str()) {
-                        if !crate::codebase::lang_for_path(name).is_empty()
-                            || name.eq_ignore_ascii_case("dockerfile")
-                        {
+                        #[cfg(feature = "full")]
+                        let is_code_file = !crate::codebase::lang_for_path(name).is_empty();
+                        #[cfg(not(feature = "full"))]
+                        let is_code_file = false;
+                        if is_code_file || name.eq_ignore_ascii_case("dockerfile") {
                             return SourceType::Codebase;
                         }
                     }
