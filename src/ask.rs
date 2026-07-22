@@ -535,6 +535,15 @@ fn print_not_found_options(json: bool, searches: usize) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Answer `question` grounded in the indexed corpus (agentic RAG, cited), printing
+/// to stdout. Returns a clean `Err` on misconfiguration (e.g. `[ask].base_url` unset)
+/// — callers should surface it, not `.expect()` it (the CLI uses `.or_exit()`).
+///
+/// Non-interactive contract external callers (and the lib consumer in #59) rely on:
+/// - `--json` without `--stream` emits exactly ONE buffered JSON object on stdout —
+///   never NDJSON.
+/// - The interactive "what next?" not-found prompt is reachable ONLY when stdin is a
+///   TTY *and* `json` is false; a piped / non-TTY caller never hits it.
 pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool, web_flag: bool, no_web_flag: bool, stream_flag: bool, no_stream_flag: bool) -> io::Result<()> {
     let full = crate::config::load_config(&repo_root.join("kirby.toml"));
     let mut cfg = full.ask;
