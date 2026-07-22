@@ -147,4 +147,36 @@ mod tests {
         assert!(build_client_ua(None, "kirby-crawler/1.0").is_ok());
         assert!(build_client_ua(Some("socks5://127.0.0.1:9050"), "kirby-crawler/1.0").is_ok());
     }
+
+    #[test]
+    fn rejects_loopback_and_private_literals() {
+        assert!(url_is_allowed("http://127.0.0.1/x", &[]).is_err());
+        assert!(url_is_allowed("http://10.0.0.5/x", &[]).is_err());
+        assert!(url_is_allowed("http://169.254.169.254/latest/meta-data/", &[]).is_err());
+        assert!(url_is_allowed("http://[::1]/x", &[]).is_err());
+    }
+
+    #[test]
+    fn allow_hosts_bypasses_guard() {
+        assert!(url_is_allowed("http://127.0.0.1:8080/x", &["127.0.0.1".to_string()]).is_ok());
+    }
+
+    #[test]
+    fn rejects_unresolvable_host() {
+        assert!(url_is_allowed("http://no.such.host.invalid./x", &[]).is_err());
+    }
+
+    #[test]
+    fn rejects_ipv4_mapped_ipv6_loopback() {
+        // ::ffff:127.0.0.1 must be blocked (maps to 127.0.0.1)
+        assert!(url_is_allowed("http://[::ffff:127.0.0.1]/x", &[]).is_err());
+        // ::ffff:10.0.0.1 (mapped private) blocked too
+        assert!(url_is_allowed("http://[::ffff:10.0.0.1]/x", &[]).is_err());
+    }
+
+    #[test]
+    fn userinfo_at_host_uses_connect_target() {
+        // http://evil.com@127.0.0.1/ connects to 127.0.0.1 (after @), which must be blocked
+        assert!(url_is_allowed("http://evil.com@127.0.0.1/x", &[]).is_err());
+    }
 }
