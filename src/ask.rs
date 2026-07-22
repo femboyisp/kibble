@@ -20,7 +20,7 @@ pub struct WebCtx {
 }
 
 /// A retrieved passage, numbered across all search rounds.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Passage {
     pub n: usize,
     pub kind: SourceKind,
@@ -31,6 +31,7 @@ pub struct Passage {
 }
 
 /// A cited source in the final answer.
+#[derive(Debug)]
 pub struct Source {
     pub n: usize,
     pub kind: SourceKind,
@@ -40,6 +41,7 @@ pub struct Source {
 }
 
 /// The result of an ask loop.
+#[derive(Debug)]
 pub enum Outcome {
     Answered {
         answer: String,
@@ -534,6 +536,50 @@ fn print_not_found_options(json: bool, searches: usize) {
     }
 }
 
+/// Options for the library `query` entry point. Deliberately omits the CLI-display
+/// booleans (`json` / `show_context` / `stream`) — a library consumer renders the
+/// returned `Outcome` itself.
+#[derive(Debug, Clone, Default)]
+pub struct AskOptions {
+    /// Passages retrieved per search; `None` uses `[ask].k`.
+    pub k: Option<usize>,
+    /// Allow the web_search / fetch_page tools.
+    pub web: bool,
+    /// If the corpus lacks the answer, fall back to ungrounded general knowledge.
+    pub chance: bool,
+}
+
+/// Library entry point: answer `question` grounded in the indexed corpus and return
+/// the structured `Outcome` (no printing, no interactive prompt). Returns a clean `Err`
+/// when `[ask].base_url` is unset (the #60 contract) — never panics. Async: drive it on
+/// a tokio runtime.
+pub async fn query(repo_root: &Path, question: &str, opts: AskOptions) -> io::Result<Outcome> {
+    let full = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let mut cfg = full.ask;
+    if let Some(k) = opts.k { cfg.k = k; }
+    if cfg.base_url.is_empty() {
+        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
+    }
+    let proxy = full.network.proxy;
+    let chat = EndpointChat::new(&cfg, proxy.as_deref(), StreamMode::Off)?;
+    let webctx = if opts.web {
+        Some(WebCtx {
+            client: crate::net::build_client(proxy.as_deref()).map_err(|e| io::Error::other(e.to_string()))?,
+            cfg: full.web.clone(),
+        })
+    } else {
+        None
+    };
+    let outcome = answer(&chat, repo_root, &cfg, question, webctx.as_ref(), StreamMode::Off).await?;
+    if opts.chance {
+        if let Outcome::NotFound { searches } = &outcome {
+            let ans = answer_ungrounded(&chat, question).await?;
+            return Ok(Outcome::Answered { answer: ans, sources: vec![], retrieved: vec![], searches: *searches });
+        }
+    }
+    Ok(outcome)
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Answer `question` grounded in the indexed corpus (agentic RAG, cited), printing
 /// to stdout. Returns a clean `Err` on misconfiguration (e.g. `[ask].base_url` unset)
@@ -592,10 +638,17 @@ pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool,
                     Choice::Provide => {
                         let src = read_line("  path or URL: ");
                         if src.starts_with("http://") || src.starts_with("https://") {
-                            if let Err(e) = crate::fetch::run_fetch(repo_root, &src, None, None, None).await {
-                                println!("  fetch failed: {e}");
+                            #[cfg(feature = "full")]
+                            {
+                                if let Err(e) = crate::fetch::run_fetch(repo_root, &src, None, None, None).await {
+                                    println!("  fetch failed: {e}");
+                                }
+                                crate::index::build_index(repo_root, None).await?;
                             }
-                            crate::index::build_index(repo_root, None).await?;
+                            #[cfg(not(feature = "full"))]
+                            {
+                                println!("  URL fetch needs the full build; provide a local path instead.");
+                            }
                         } else {
                             crate::index::build_index(repo_root, Some(Path::new(&src))).await?;
                         }

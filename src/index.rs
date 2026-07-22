@@ -17,7 +17,7 @@ pub struct IndexDoc {
 }
 
 /// One indexed passage.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Chunk {
     pub chunk_id: String,
     pub doc_id: String,

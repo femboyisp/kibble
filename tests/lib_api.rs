@@ -1,0 +1,26 @@
+//! Exercises kirby as an external library consumer would (issue #59) — no subprocess.
+
+#[tokio::test]
+async fn search_is_callable_as_a_library() {
+    // A dir with no built index → search returns a clean Err (missing index),
+    // reached as a typed library call rather than by shelling out to the binary.
+    let dir = std::env::temp_dir().join(format!("kirby_lib_search_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let res: std::io::Result<Vec<kirby::retrieve::Hit>> =
+        kirby::retrieve::search(&dir, "anything", 5).await;
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(res.is_err(), "expected a missing-index Err, got {res:?}");
+}
+
+#[tokio::test]
+async fn query_returns_clean_err_when_base_url_unset() {
+    // No kirby.toml → [ask].base_url empty → query must return the same clean Err
+    // the CLI surfaces (issue #60 contract), as a typed library result — never a panic.
+    let dir = std::env::temp_dir().join(format!("kirby_lib_query_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out: std::io::Result<kirby::ask::Outcome> =
+        kirby::ask::query(&dir, "what is a stack canary?", kirby::ask::AskOptions::default()).await;
+    std::fs::remove_dir_all(&dir).ok();
+    let err = out.expect_err("expected a clean Err for unset base_url");
+    assert!(err.to_string().contains("base_url"), "unexpected error: {err}");
+}
