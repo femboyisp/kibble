@@ -251,6 +251,21 @@ enum IngestSource {
     Textfiles,
 }
 
+/// Turn a command's `Err` into a clean `kirby: <msg>` on stderr + exit code 1,
+/// instead of the Rust panic (`.expect` → exit 101 + backtrace) that external
+/// callers can't parse. See issue #60.
+trait OrExit<T> {
+    fn or_exit(self) -> T;
+}
+impl<T, E: std::fmt::Display> OrExit<T> for Result<T, E> {
+    fn or_exit(self) -> T {
+        self.unwrap_or_else(|e| {
+            eprintln!("kirby: {e}");
+            std::process::exit(1);
+        })
+    }
+}
+
 #[tokio::main]
 async fn main() {
     // Load secrets from a nearby `.env` before anything reads the environment.
@@ -261,11 +276,11 @@ async fn main() {
         Command::Clean => {
             use std::io::Read;
             let mut input = String::new();
-            std::io::stdin().read_to_string(&mut input).expect("read stdin");
+            std::io::stdin().read_to_string(&mut input).or_exit();
             print!("{}", clean::clean_text(&input));
         }
         Command::Build => {
-            let stats = build::run_build(std::path::Path::new(".")).await.expect("build");
+            let stats = build::run_build(std::path::Path::new(".")).await.or_exit();
             println!(
                 "Build complete: {} docs -> train {} / valid {} / test {} (dropped {} dup, {} near-dup, {} semantic, {} filtered, {} rebalanced)",
                 stats.total_documents, stats.train, stats.valid, stats.test,
@@ -278,10 +293,10 @@ async fn main() {
             }
         }
         Command::Pack => {
-            pack::run_pack(std::path::Path::new(".")).expect("pack");
+            pack::run_pack(std::path::Path::new(".")).or_exit();
         }
         Command::Eval { strict } => {
-            let r = eval::run_eval(std::path::Path::new("."), strict).await.expect("eval");
+            let r = eval::run_eval(std::path::Path::new("."), strict).await.or_exit();
             println!(
                 "Dataset quality: {}/100 — {} ({} rows · dup {:.1}% · leakage {:.1}% · short {:.1}%)",
                 r.quality_score, if r.overall { "PASS" } else { "FAIL" },
@@ -290,17 +305,17 @@ async fn main() {
             if strict && !r.overall { std::process::exit(1); }
         }
         Command::Serve => {
-            serve::run_serve(std::path::Path::new(".")).await.expect("serve");
+            serve::run_serve(std::path::Path::new(".")).await.or_exit();
         }
         Command::Fetch { url, name, map, max_rows } => {
             fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref(), map.as_deref(), max_rows)
                 .await
-                .expect("fetch");
+                .or_exit();
         }
         Command::Extract { path, out, skip_unsupported } => {
             let n = extract::run_extract(std::path::Path::new("."), std::path::Path::new(&path), out.as_deref(), skip_unsupported)
                 .await
-                .expect("extract");
+                .or_exit();
             println!("Extracted {n} artifact(s) -> data/extracted (or --out)");
         }
         Command::Caps { action } => {
@@ -309,12 +324,12 @@ async fn main() {
             match action {
                 CapsAction::Install { src, force, project } => {
                     let names = caps::install_source(repo_root, &cfg, &src, force, project, false)
-                        .await.expect("caps install");
+                        .await.or_exit();
                     println!("Installed {} skill(s): {}", names.len(), names.join(", "));
                 }
                 CapsAction::Scan { src, project } => {
                     let names = caps::install_source(repo_root, &cfg, &src, false, project, true)
-                        .await.expect("caps scan");
+                        .await.or_exit();
                     println!("Would install {} skill(s): {}", names.len(), names.join(", "));
                 }
                 CapsAction::List { project } => {
@@ -325,13 +340,13 @@ async fn main() {
                 }
                 CapsAction::Remove { name, project } => {
                     let root = caps::caps_root(&cfg.caps, if project { Some(repo_root) } else { None });
-                    let removed = caps::remove(&root, &name).expect("caps remove");
+                    let removed = caps::remove(&root, &name).or_exit();
                     println!("{}", if removed { format!("Removed {name}") } else { format!("{name} not found") });
                 }
             }
         }
         Command::Bench { strict, stream } => {
-            let r = bench::run_bench(std::path::Path::new("."), strict, stream).await.expect("bench");
+            let r = bench::run_bench(std::path::Path::new("."), strict, stream).await.or_exit();
             println!("Benchmarks: {}/100 — {} ({} suites)", r.quality_score,
                 if r.overall { "PASS" } else { "FAIL" }, r.benchmarks.len());
             for b in &r.benchmarks {
@@ -343,7 +358,7 @@ async fn main() {
             SoulAction::Build { soul, out } => {
                 let soul_path = std::path::PathBuf::from(soul.unwrap_or_else(|| "soul.toml".into()));
                 let out_dir = std::path::PathBuf::from(out.unwrap_or_else(|| "soul/dist".into()));
-                let m = soul::run_soul_build(&soul_path, &out_dir).expect("soul build");
+                let m = soul::run_soul_build(&soul_path, &out_dir).or_exit();
                 println!("Soul '{}' v{} → {} ({} files, sha {})", m.name, m.version, out_dir.display(), m.files.len(), &m.sha256[..12.min(m.sha256.len())]);
             }
         },
@@ -355,7 +370,7 @@ async fn main() {
                         Path::new("twitter/data"),
                         Path::new("data/raw/local/twitter"),
                     )
-                    .expect("ingest twitter");
+                    .or_exit();
                     println!("Wrote {n} tweet files to data/raw/local/twitter");
                 }
                 IngestSource::Textfiles => {
@@ -363,26 +378,26 @@ async fn main() {
                         Path::new("textfiles"),
                         Path::new("data/raw/local/textfiles"),
                     )
-                    .expect("ingest textfiles");
+                    .or_exit();
                     println!("Wrote {n} textfiles to data/raw/local/textfiles");
                 }
             }
         }
         Command::Mcp => {
-            mcp::run_mcp(std::path::Path::new(".")).await.expect("mcp");
+            mcp::run_mcp(std::path::Path::new(".")).await.or_exit();
         }
         Command::Crawl { url, depth, max_pages, out, all_hosts } => {
-            let st = crawl::run_crawl(std::path::Path::new("."), &url, depth, max_pages, out, all_hosts).await.expect("crawl");
+            let st = crawl::run_crawl(std::path::Path::new("."), &url, depth, max_pages, out, all_hosts).await.or_exit();
             println!("Crawled {} → {} pages, {} skipped → {}", st.seed, st.pages, st.skipped, st.out_dir);
         }
         Command::Index { path } => {
             let root = std::path::Path::new(".");
             let explicit = path.as_ref().map(std::path::PathBuf::from);
-            let n = index::build_index(root, explicit.as_deref()).await.expect("index");
+            let n = index::build_index(root, explicit.as_deref()).await.or_exit();
             println!("Indexed {n} chunk(s) -> data/index (or [index].dir)");
         }
         Command::Search { query, k, json } => {
-            let hits = retrieve::search(std::path::Path::new("."), &query, k).await.expect("search");
+            let hits = retrieve::search(std::path::Path::new("."), &query, k).await.or_exit();
             if json {
                 let arr: Vec<serde_json::Value> = hits.iter().map(|h| serde_json::json!({
                     "score": h.score, "source": h.chunk.source, "doc_id": h.chunk.doc_id,
@@ -400,10 +415,10 @@ async fn main() {
             }
         }
         Command::Ask { query, k, json, chance, show_context, web, no_web, stream, no_stream } => {
-            ask::run(std::path::Path::new("."), &query, k, json, chance, show_context, web, no_web, stream, no_stream).await.expect("ask");
+            ask::run(std::path::Path::new("."), &query, k, json, chance, show_context, web, no_web, stream, no_stream).await.or_exit();
         }
         Command::Cluster { k, json } => {
-            if let Some(r) = cluster::run_cluster(std::path::Path::new("."), k).await.expect("cluster") {
+            if let Some(r) = cluster::run_cluster(std::path::Path::new("."), k).await.or_exit() {
                 let mut topics: Vec<(usize, &String, &String)> = (0..r.k)
                     .map(|i| (r.sizes[i], &r.labels[i], &r.samples[i]))
                     .collect();
@@ -423,7 +438,7 @@ async fn main() {
             }
         }
         Command::Tune => {
-            tune::run_tune(std::path::Path::new(".")).expect("tune");
+            tune::run_tune(std::path::Path::new(".")).or_exit();
         }
         Command::Train { dry_run, extra } => {
             if let Err(e) = train::run_train(std::path::Path::new("."), dry_run, &extra) {
