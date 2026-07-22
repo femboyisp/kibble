@@ -1,46 +1,8 @@
 use clap::{Parser, Subcommand};
-
-mod bm25;
-mod caps;
-mod dotenv;
-mod embed;
-mod mega;
-mod records;
-mod vectors;
-mod serve;
-mod eval;
-mod web;
-mod git;
-mod codebase;
-mod config;
-mod dataset;
-mod net;
-mod build;
-mod catalog;
-mod clean;
-mod cluster;
-mod corpus;
-mod ingest;
-mod text;
-mod pack;
-mod fetch;
-mod extract;
-mod minhash;
-mod simhash;
-mod bench;
-mod llm;
-mod websearch;
-mod soul;
-mod mcp;
-mod crawl;
-mod index;
-mod rebalance;
-mod retrieve;
-mod ask;
-mod tune;
-mod normalize;
-mod train;
-mod classify;
+use kirby::{
+    ask, bench, build, caps, clean, cluster, config, crawl, dotenv, eval, extract,
+    fetch, index, ingest, mcp, pack, retrieve, serve, soul, train, tune,
+};
 
 #[derive(Parser)]
 #[command(

@@ -10,6 +10,7 @@ use std::io;
 use std::path::Path;
 
 /// One search result.
+#[derive(Debug)]
 pub struct Hit {
     pub score: f32,
     pub chunk: Chunk,

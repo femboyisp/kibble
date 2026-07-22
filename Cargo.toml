@@ -7,6 +7,10 @@ edition = "2021"
 name = "kirby"
 path = "src/main.rs"
 
+[lib]
+name = "kirby"
+path = "src/lib.rs"
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 regex = "1"
@@ -28,3 +32,6 @@ flate2 = "1"
 aes = "0.9"
 base64 = "0.22"
 pdf-extract = "0.12"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
