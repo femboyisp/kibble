@@ -1047,4 +1047,13 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), "hi");
         assert_eq!(String::from_utf8(err).unwrap(), format!("  {}\n", search_progress_text("q", SearchKind::Web)));
     }
+
+    #[test]
+    fn search_progress_text_locks_legacy_strings() {
+        // Lock the exact Text-mode progress wording (was correct-by-inspection only).
+        // Corpus/Web debug-quote the query; Fetch does NOT ({q} not {q:?}).
+        assert_eq!(search_progress_text("q", SearchKind::Corpus), "⋯ searching corpus: \"q\"");
+        assert_eq!(search_progress_text("q", SearchKind::Web), "⋯ web search: \"q\"");
+        assert_eq!(search_progress_text("http://x", SearchKind::Fetch), "⋯ fetch: http://x");
+    }
 }
