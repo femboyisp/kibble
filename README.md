@@ -325,6 +325,53 @@ offline tests via a scripted-chat seam and localhost mocks for web mode. See `do
 agentic loop, the not-found flow, web-augmented answers, streaming, and output examples (found /
 not-found / `--chance`).
 
+## Library usage
+
+kirby is also a **library**, not just a CLI — link it directly instead of shelling out to the
+binary and parsing stdout. A search/ask-only consumer takes the lean **`retrieval`** feature,
+which drops the heavy ingest/build/crawl/serve tree (`parquet`, `axum`, `pdf-extract`,
+`tar`/`zip`/`aes`); the default **`full`** feature is everything (what the `kirby` binary uses).
+
+```toml
+# lean consumer — just search + ask (+ web):
+kirby = { git = "https://github.com/femboyisp/kirby", default-features = false, features = ["retrieval"] }
+```
+
+The API is async (tokio) and returns typed results. Errors are clean `Err`s, never panics
+(e.g. an unset `[ask].base_url` surfaces as an `io::Error`, not a crash):
+
+```rust
+use std::path::Path;
+use kirby::ask::{AskOptions, AskEvent, Outcome};
+
+let root = Path::new(".");                       // dir holding kirby.toml + data/index
+
+// hybrid BM25 + semantic search → typed hits (runs the blocking read on the blocking pool)
+let hits = kirby::retrieve::search(root, "how does the retry backoff work", 5).await?;
+
+// buffered grounded RAG → the whole Outcome at once
+let out: Outcome = kirby::ask::query(
+    root, "what's the SSRF guard policy",
+    AskOptions { web: true, ..Default::default() },   // { k: Option<usize>, web: bool, chance: bool }
+).await?;
+
+// streaming grounded RAG → search progress + answer tokens + final cited result, as they happen
+use tokio_stream::StreamExt;
+let mut stream = kirby::ask::query_stream(root, "explain the ask loop", AskOptions::default())?;
+while let Some(ev) = stream.next().await {
+    match ev {
+        AskEvent::Search { query, kind } => { /* "⋯ searching corpus" — SearchKind::{Corpus,Web,Fetch} */ }
+        AskEvent::Token(t)               => print!("{t}"),           // one answer-text delta
+        AskEvent::Done(outcome)          => { /* terminal: Outcome::{Answered{answer,sources,..},NotFound} */ }
+    }
+}
+```
+
+`query`/`query_stream`/`search` futures are `Send`, so they compose with `tokio::spawn`,
+`select!`, and `Send`-bound async traits. `query_stream` returns `io::Result<impl Stream<Item =
+AskEvent> + Send>` — setup errors are a typed `Err` *before* streaming; the final result rides as
+the terminal `AskEvent::Done`.
+
 ## Bench (model benchmarks)
 
 Where `eval` grades the *dataset*, `kirby bench` grades the *model*. Point it at any
