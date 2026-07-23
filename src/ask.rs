@@ -640,6 +640,62 @@ pub async fn query(repo_root: &Path, question: &str, opts: AskOptions) -> io::Re
     Ok(outcome)
 }
 
+/// Sink that forwards events to an mpsc channel (powers `query_stream`).
+/// Uses an UNBOUNDED channel: `AskSink::emit` is sync but is called from inside the
+/// spawned async producer task, so a bounded `blocking_send` would panic ("cannot block
+/// within a runtime") and an async `send().await` can't be used in a sync fn.
+/// `UnboundedSender::send` is sync + non-blocking — the correct fit.
+pub struct ChannelSink { pub tx: tokio::sync::mpsc::UnboundedSender<AskEvent> }
+impl AskSink for ChannelSink {
+    fn emit(&mut self, ev: AskEvent) { let _ = self.tx.send(ev); }
+}
+
+/// Streaming library entry point: yields Search/Token events, terminated by Done(Outcome).
+/// Returns a clean `Err` (before streaming) when `[ask].base_url` is unset (#60).
+pub fn query_stream(repo_root: &Path, question: &str, opts: AskOptions)
+    -> io::Result<impl tokio_stream::Stream<Item = AskEvent> + Send>
+{
+    let full = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let mut cfg = full.ask;
+    if let Some(k) = opts.k { cfg.k = k; }
+    if cfg.base_url.is_empty() {
+        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
+    }
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AskEvent>();
+    let repo = repo_root.to_path_buf();
+    let question = question.to_string();
+    let proxy = full.network.proxy.clone();
+    let web_cfg = full.web.clone();
+    tokio::spawn(async move {
+        let mut sink = ChannelSink { tx: tx.clone() };
+        let chat = match EndpointChat::new(&cfg, proxy.as_deref(), StreamMode::Off) {
+            Ok(c) => c, Err(_) => return,
+        };
+        let webctx = if opts.web {
+            match crate::net::build_client(proxy.as_deref()) {
+                Ok(client) => Some(WebCtx { client, cfg: web_cfg }),
+                Err(_) => None,
+            }
+        } else { None };
+        let outcome = match answer(&mut sink, &chat, &repo, &cfg, &question, webctx.as_ref()).await {
+            Ok(o) => o,
+            Err(_) => return, // channel drop ends the stream without Done
+        };
+        let mut outcome = outcome;
+        if opts.chance {
+            if let Outcome::NotFound { searches } = &outcome {
+                let searches = *searches;
+                if let Ok(ans) = answer_ungrounded(&chat, &question,
+                    &mut |t: &str| sink.emit(AskEvent::Token(t.to_string()))).await {
+                    outcome = Outcome::Answered { answer: ans, sources: vec![], retrieved: vec![], searches };
+                }
+            }
+        }
+        let _ = tx.send(AskEvent::Done(outcome));
+    });
+    Ok(tokio_stream::wrappers::UnboundedReceiverStream::new(rx))
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Answer `question` grounded in the indexed corpus (agentic RAG, cited), printing
 /// to stdout. Returns a clean `Err` on misconfiguration (e.g. `[ask].base_url` unset)

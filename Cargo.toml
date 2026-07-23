@@ -22,6 +22,7 @@ serde_yaml = "0.9"
 sha2 = "0.10"
 md-5 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-std", "io-util"] }
+tokio-stream = "0.1"
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "socks", "multipart"] }

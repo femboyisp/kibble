@@ -36,3 +36,22 @@ fn query_future_is_send() {
     let fut = kirby::ask::query(&dir, "q", kirby::ask::AskOptions::default());
     assert_send(&fut);
 }
+
+#[test]
+fn query_stream_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let dir = std::env::temp_dir();
+    // Err path (no base_url) — but the returned Ok stream type must be Send; assert on a typed binding.
+    let s = kirby::ask::query_stream(&dir, "q", kirby::ask::AskOptions::default());
+    assert_send(&s); // io::Result<impl Stream + Send> is Send
+}
+
+#[tokio::test]
+async fn query_stream_errors_cleanly_without_base_url() {
+    let dir = std::env::temp_dir().join(format!("kirby_stream_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let res = kirby::ask::query_stream(&dir, "q", kirby::ask::AskOptions::default());
+    std::fs::remove_dir_all(&dir).ok();
+    let err = res.err().expect("unset base_url must be a clean Err before streaming");
+    assert!(err.to_string().contains("base_url"), "unexpected error: {err}");
+}
