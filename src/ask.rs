@@ -668,7 +668,9 @@ pub fn query_stream(repo_root: &Path, question: &str, opts: AskOptions)
     let web_cfg = full.web.clone();
     tokio::spawn(async move {
         let mut sink = ChannelSink { tx: tx.clone() };
-        let chat = match EndpointChat::new(&cfg, proxy.as_deref(), StreamMode::Off) {
+        // non-Off mode makes EndpointChat::turn take the streaming path -> on_token ->
+        // ChannelSink -> AskEvent::Token. turn() no longer prints; the sink owns output.
+        let chat = match EndpointChat::new(&cfg, proxy.as_deref(), StreamMode::Text) {
             Ok(c) => c, Err(_) => return,
         };
         let webctx = if opts.web {
