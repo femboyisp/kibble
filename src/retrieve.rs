@@ -78,7 +78,11 @@ fn load_index(dir: &Path) -> io::Result<(Vec<Chunk>, Bm25Index, serde_json::Valu
 pub async fn search(repo_root: &Path, query: &str, k: usize) -> io::Result<Vec<Hit>> {
     let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
     let dir = repo_root.join(&cfg.index.dir);
-    let (chunks, bm25, meta) = load_index(&dir)?;
+    // load_index does synchronous fs reads + per-line JSON parse (seconds on a large
+    // index); run it on the blocking pool so we don't freeze the caller's async task (#64).
+    let (chunks, bm25, meta) = tokio::task::spawn_blocking(move || load_index(&dir))
+        .await
+        .map_err(|e| io::Error::other(format!("index load task panicked: {e}")))??;
 
     // Lexical ranking.
     let lex = bm25.scores(&tokenize(query));
