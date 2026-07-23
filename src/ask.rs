@@ -107,25 +107,28 @@ impl Chat for EndpointChat {
     async fn turn(&self, messages: &[serde_json::Value], tools: Option<&serde_json::Value>)
         -> io::Result<(Option<String>, Vec<crate::llm::ToolCall>)> {
         if self.mode != StreamMode::Off {
-            use std::cell::RefCell;
-            let held = RefCell::new(String::new());
-            let live = RefCell::new(false);
+            // `held`/`live` are captured `&mut` (unique) by the FnMut closure — NOT via a
+            // shared `&RefCell` (which is `!Send` and poisoned every future awaiting this one,
+            // incl. `query`'s Off-path future; #63). `chat_turn_stream` consumes and drops the
+            // closure before it returns, releasing the borrows for the post-await read below.
+            let mut held = String::new();
+            let mut live = false;
             let (content, calls) = crate::llm::chat_turn_stream(
                 &self.client, &self.base_url, &self.model, &self.key, messages, tools, self.sampling,
                 |piece| {
-                    if *live.borrow() { emit_piece(self.mode, piece); return; }
-                    held.borrow_mut().push_str(piece);
-                    let diverged = { let h = held.borrow(); !"NOTFOUND".starts_with(h.trim_start()) };
+                    if live { emit_piece(self.mode, piece); return; }
+                    held.push_str(piece);
+                    let diverged = !"NOTFOUND".starts_with(held.trim_start());
                     if diverged {
-                        emit_piece(self.mode, held.borrow().as_str());
-                        held.borrow_mut().clear();
-                        *live.borrow_mut() = true;
+                        emit_piece(self.mode, &held);
+                        held.clear();
+                        live = true;
                     }
                 },
             ).await?;
             // Stream ended while still holding a NOTFOUND-prefix: show it only if it's a real (non-sentinel) short answer.
-            if !*live.borrow() && content.as_deref().map(str::trim) != Some("NOTFOUND") {
-                emit_piece(self.mode, held.borrow().as_str());
+            if !live && content.as_deref().map(str::trim) != Some("NOTFOUND") {
+                emit_piece(self.mode, &held);
             }
             Ok((content, calls))
         } else {
