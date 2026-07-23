@@ -1114,4 +1114,69 @@ mod tests {
         assert_eq!(search_progress_text("q", SearchKind::Web), "⋯ web search: \"q\"");
         assert_eq!(search_progress_text("http://x", SearchKind::Fetch), "⋯ fetch: http://x");
     }
+
+    // Serve one canned SSE HTTP body on a fresh loopback port; returns "http://127.0.0.1:PORT".
+    // Mirrors `crate::llm::tests::mock_sse` (private to that module, so replicated here).
+    fn mock_sse(body: String) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 4096];
+                let _ = s.read(&mut b);
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    // Drives the real `EndpointChat::turn` STREAMING branch (mode = StreamMode::Text) against
+    // a mock SSE server, so the `held`/`live`/`diverged` NOTFOUND-suppression closure at the
+    // top of `EndpointChat::turn` (#63) gets actual coverage — `ScriptedChat` (used elsewhere
+    // in this file) never enters that code path since its `turn` ignores `on_token` entirely.
+    #[tokio::test]
+    async fn endpoint_chat_turn_streams_clean_tokens_when_answer_diverges_from_notfound() {
+        // "NO" is a common (case-sensitive) prefix of "NOTFOUND", so the first chunk is only
+        // held, not emitted. The second chunk (" WAY") makes the held buffer diverge from
+        // "NOTFOUND", so both held chunks are flushed together as one token; the third chunk
+        // then streams straight through the `live` fast path (one on_token call per chunk).
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"NO\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\" WAY\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\", it's a duck!\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ).to_string();
+        let base = mock_sse(body);
+        let cfg = AskConfig { base_url: base, ..Default::default() };
+        let chat = EndpointChat::new(&cfg, None, StreamMode::Text).unwrap();
+        let mut toks: Vec<String> = Vec::new();
+        let messages = [serde_json::json!({"role":"user","content":"hi"})];
+        let (content, _calls) = chat.turn(&messages, None, &mut |t: &str| toks.push(t.to_string())).await.unwrap();
+        assert_eq!(content.as_deref(), Some("NO WAY, it's a duck!"));
+        assert_eq!(toks.concat(), "NO WAY, it's a duck!");
+        // First flush is the whole held-until-divergence prefix, not chunk-by-chunk.
+        assert_eq!(toks, vec!["NO WAY".to_string(), ", it's a duck!".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn endpoint_chat_turn_suppresses_notfound_sentinel_from_stream() {
+        // "NOT" / "FOUND" never diverges from the "NOTFOUND" prefix, so the held buffer is
+        // never flushed via the `live` fast path, and the end-of-stream check (content trims
+        // to exactly "NOTFOUND") suppresses the final flush too: zero tokens must reach the sink.
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"NOT\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"FOUND\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ).to_string();
+        let base = mock_sse(body);
+        let cfg = AskConfig { base_url: base, ..Default::default() };
+        let chat = EndpointChat::new(&cfg, None, StreamMode::Text).unwrap();
+        let mut toks: Vec<String> = Vec::new();
+        let messages = [serde_json::json!({"role":"user","content":"hi"})];
+        let (content, _calls) = chat.turn(&messages, None, &mut |t: &str| toks.push(t.to_string())).await.unwrap();
+        assert_eq!(content.as_deref(), Some("NOTFOUND"));
+        assert!(toks.is_empty(), "NOTFOUND sentinel must emit zero tokens to on_token: {toks:?}");
+    }
 }
