@@ -30,7 +30,10 @@ sources = [
 ]
 
 [understand.embed]
-base_url = "http://localhost:8090/v1"
+# Empty = offline: index/search/classify fall soft to lexical-only BM25 (no backend needed).
+# To enable semantic embeddings, point at any OpenAI-compatible server, e.g. Ollama:
+#   base_url = "http://localhost:11434/v1"   # ollama pull nomic-embed-text
+base_url = ""
 model = "nomic"
 
 [cluster]
@@ -44,7 +47,10 @@ llm_labels = false          # opt-in: LLM-named topics (reuses [ask])
 semantic = false
 
 [ask]
-base_url = "http://localhost:8000/v1"      # served LLM (empty → hard error)
+# Empty = ask/bench disabled. Point at any OpenAI-compatible server to enable grounded RAG:
+#   base_url = "http://localhost:11434/v1"   # ollama pull llama3.2
+#   model    = "llama3.2"
+base_url = ""                              # served LLM (empty → ask errors with guidance)
 model = "your-served-model"
 max_tokens = 1024
 k = 6

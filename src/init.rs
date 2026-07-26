@@ -104,11 +104,19 @@ mod tests {
     }
 
     #[test]
-    fn embedded_samples_match_committed_files() {
-        // Guard against drift between include_str! payload and the shipped files.
+    fn embedded_samples_are_nonempty_and_on_topic() {
+        // include_str! makes the scaffolded bytes structurally identical to the committed
+        // files, so a "does the embed match disk" check is a tautology under cargo. Instead
+        // assert the payload is actually usable: each sample is non-trivial and its filename
+        // topic appears in its text (so `search "ownership"` etc. return the right doc).
         for (rel, embedded) in SAMPLES {
-            let on_disk = std::fs::read_to_string(rel).unwrap();
-            assert_eq!(&on_disk, embedded, "{rel} drifted from its embedded copy");
+            assert!(embedded.len() > 40, "{rel} sample is suspiciously short");
+            let topic = std::path::Path::new(rel).file_stem().unwrap().to_str().unwrap();
+            let keyword = topic.split('-').next().unwrap(); // "error-handling" -> "error"
+            assert!(
+                embedded.to_lowercase().contains(keyword),
+                "{rel} should mention its topic {keyword:?} so search finds it"
+            );
         }
     }
 }

@@ -46,7 +46,7 @@ cargo build --release
 
 | Works offline (no backend) | Needs an LLM/embed endpoint |
 |----------------------------|-----------------------------|
-| `clean` · `index` · `search` · `build` · `eval` · `pack` · `crawl` | `ask` · `bench` · `cluster` · `classify` · `extract` (OCR/ASR) |
+| `clean` · `index` · `search` · `build` · `eval` · `pack` · `crawl` | `ask` · `bench` · `cluster` · `extract` (OCR/ASR) |
 
 (`index`/`search`/`classify` fail soft to lexical-only BM25 when no embed backend is set — they still work, just without semantic ranking.)
 
