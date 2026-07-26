@@ -10,8 +10,12 @@ use std::sync::OnceLock;
 
 use owo_colors::OwoColorize;
 
-/// Global color decision, set once in `main` before dispatch.
-static USE_COLOR: OnceLock<bool> = OnceLock::new();
+/// Color decisions per output stream, set once in `main` before dispatch.
+/// Separate stdout/stderr decisions because the streams are independently
+/// redirectable — `kibble cmd 2>log` must not leak ANSI into `log` while stdout
+/// is still a TTY, and vice-versa. Each stream gates on its own TTY status.
+static COLOR_STDOUT: OnceLock<bool> = OnceLock::new();
+static COLOR_STDERR: OnceLock<bool> = OnceLock::new();
 
 /// `--color <when>`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,13 +30,15 @@ pub fn resolve_use_color(when: ColorWhen, is_tty: bool, no_color_set: bool) -> b
     }
 }
 
-/// Compute + store the global color decision once, at startup.
+/// Compute + store the per-stream color decisions once, at startup.
 pub fn init_color(when: ColorWhen) {
-    let on = resolve_use_color(when, std::io::stdout().is_terminal(), std::env::var_os("NO_COLOR").is_some());
-    let _ = USE_COLOR.set(on);
+    let no_color = std::env::var_os("NO_COLOR").is_some();
+    let _ = COLOR_STDOUT.set(resolve_use_color(when, std::io::stdout().is_terminal(), no_color));
+    let _ = COLOR_STDERR.set(resolve_use_color(when, std::io::stderr().is_terminal(), no_color));
 }
 
-fn use_color() -> bool { *USE_COLOR.get().unwrap_or(&false) }
+fn color_stdout() -> bool { *COLOR_STDOUT.get().unwrap_or(&false) }
+fn color_stderr() -> bool { *COLOR_STDERR.get().unwrap_or(&false) }
 
 pub fn fmt_ok(msg: &str, color: bool) -> String {
     if color { format!("{} {}", "🦴".green(), msg) } else { msg.to_string() }
@@ -51,11 +57,12 @@ pub fn fmt_note(msg: &str, color: bool) -> String {
 }
 
 /// Print helpers — ok/note to stdout; warn/err/hint to stderr (so data on stdout stays clean).
-pub fn ok(msg: &str)   { println!("{}", fmt_ok(msg, use_color())); }
-pub fn note(msg: &str) { println!("{}", fmt_note(msg, use_color())); }
-pub fn warn(msg: &str) { eprintln!("{}", fmt_warn(msg, use_color())); }
-pub fn err(msg: &str)  { eprintln!("{}", fmt_err(msg, use_color())); }
-pub fn hint(next: &str){ eprintln!("{}", fmt_hint(next, use_color())); }
+/// Each gates on its own stream's color decision.
+pub fn ok(msg: &str)   { println!("{}", fmt_ok(msg, color_stdout())); }
+pub fn note(msg: &str) { println!("{}", fmt_note(msg, color_stdout())); }
+pub fn warn(msg: &str) { eprintln!("{}", fmt_warn(msg, color_stderr())); }
+pub fn err(msg: &str)  { eprintln!("{}", fmt_err(msg, color_stderr())); }
+pub fn hint(next: &str){ eprintln!("{}", fmt_hint(next, color_stderr())); }
 
 #[cfg(test)]
 mod tests {
@@ -67,9 +74,11 @@ mod tests {
         assert_eq!(fmt_ok("indexed 4 docs", false), "indexed 4 docs");
         assert_eq!(fmt_err("no index yet", false), "no index yet");
         assert_eq!(fmt_hint("kibble search \"x\"", false), "  try: kibble search \"x\"");
-        // No ESC byte anywhere.
-        for s in [fmt_ok("m", false), fmt_err("m", false), fmt_hint("m", false), fmt_note("m", false)] {
+        assert_eq!(fmt_warn("nothing matched", false), "nothing matched");
+        // No ESC byte, no emoji glyph anywhere.
+        for s in [fmt_ok("m", false), fmt_err("m", false), fmt_warn("m", false), fmt_hint("m", false), fmt_note("m", false)] {
             assert!(!s.contains('\u{1b}'), "plain output must have no ANSI: {s:?}");
+            assert!(!s.contains('🦴') && !s.contains('✗'), "plain output must have no emoji: {s:?}");
         }
     }
 
