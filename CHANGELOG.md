@@ -290,7 +290,7 @@ Skill installation applied to the agent itself: consume a source → gain its sk
 - Foundation for the rest of the harness layer (MCP exposure of the registry, capability
   assembly, autonomous build/tune loop + emry).
 
-## Extractor — Layer 3 ("gain its powers")
+## Extractor — Layer 3
 
 Turn any acquired artifact into clean text, staged under `data/extracted/` for `build`
 (`fetch → extract → build`). Each backend tries a configured OpenAI-compatible endpoint, then a
