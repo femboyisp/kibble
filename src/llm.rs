@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 /// A tool/function call the model requested.
+#[derive(Debug)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -30,6 +31,20 @@ impl Sampling {
     }
 }
 
+/// Extract an error message when the response body is an error object rather than a
+/// completion. Servers sometimes return HTTP 200 with `{"error": ...}` (e.g. mlx_lm.server
+/// wrapping a HuggingFace model-not-found), which must surface as an error — otherwise it
+/// looks like an empty completion and gets misread downstream as "no answer" / NOTFOUND.
+fn server_error(v: &serde_json::Value) -> Option<String> {
+    let e = v.get("error")?;
+    Some(
+        e.get("message").and_then(|m| m.as_str())
+            .or_else(|| e.as_str())
+            .unwrap_or("unknown error")
+            .to_string(),
+    )
+}
+
 /// One `/chat/completions` turn. Returns (message content, tool calls,
 /// completion tokens, elapsed ms). Sends `tools` with `tool_choice:"auto"` when present.
 #[allow(clippy::too_many_arguments)]
@@ -54,6 +69,9 @@ pub async fn chat_turn(
     let elapsed = start.elapsed().as_millis();
     let v: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("chat json: {e}")))?;
+    if let Some(msg) = server_error(&v) {
+        return Err(std::io::Error::other(format!("LLM server error: {msg}")));
+    }
     let msg = &v["choices"][0]["message"];
     let content = msg.get("content").and_then(|c| c.as_str()).filter(|s| !s.is_empty()).map(String::from);
     let mut calls = Vec::new();
@@ -141,6 +159,19 @@ pub async fn chat_turn_stream<F: FnMut(&str)>(
         }
     }
 
+    // A non-SSE error body (e.g. mlx wrapping an HF 404 at HTTP 200) never matches a
+    // `data:` line, so it sits unparsed in `buf`. If nothing streamed, surface it.
+    if content.is_empty() && tcs.is_empty() {
+        let leftover = String::from_utf8_lossy(&buf);
+        let leftover = leftover.trim();
+        if !leftover.is_empty() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(leftover) {
+                if let Some(msg) = server_error(&v) {
+                    return Err(std::io::Error::other(format!("LLM server error: {msg}")));
+                }
+            }
+        }
+    }
     let tool_calls: Vec<ToolCall> = tcs.into_values()
         .map(|(id, name, arguments)| ToolCall { id, name, arguments })
         .collect();
@@ -272,5 +303,37 @@ mod tests {
         let client = reqwest::Client::new();
         let (content, _) = chat_turn_stream(&client, &base, "m", "", &[serde_json::json!({"role":"user","content":"x"})], None, Sampling::recommended(0.0, 64), |_| {}).await.unwrap();
         assert_eq!(content.as_deref(), Some("café 日本語"));
+    }
+
+    #[tokio::test]
+    async fn chat_turn_surfaces_server_error() {
+        // Some servers (mlx_lm.server wrapping a bad model id) return HTTP 200 with an
+        // {"error": ...} body. That must become an Err, not a silent empty completion
+        // (which downstream misreads as "no answer" / NOTFOUND).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut b = [0u8; 4096]; let _ = s.read(&mut b).await.unwrap();
+            let json = r#"{"error":"404 Client Error: Repository Not Found for kuro"}"#;
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json);
+            s.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let r = chat_turn(&client, &format!("http://{addr}/v1"), "kuro", "", &[serde_json::json!({"role":"user","content":"hi"})], None, Sampling::recommended(0.0, 64)).await;
+        server.await.unwrap();
+        let err = r.expect_err("server error body must surface as Err, not an empty completion");
+        assert!(err.to_string().contains("404"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn chat_turn_stream_surfaces_server_error() {
+        // Same, over the streaming path: a non-SSE error body must Err, not return empty.
+        let base = mock_sse(r#"{"error":"404 Client Error: Repository Not Found for kuro"}"#.to_string());
+        let client = reqwest::Client::new();
+        let r = chat_turn_stream(&client, &base, "kuro", "", &[serde_json::json!({"role":"user","content":"x"})], None, Sampling::recommended(0.0, 64), |_| {}).await;
+        let err = r.expect_err("streamed server error must surface as Err");
+        assert!(err.to_string().contains("404"), "unexpected error: {err}");
     }
 }
