@@ -249,6 +249,11 @@ async fn main() {
         }
         Command::Build => {
             let stats = build::run_build(std::path::Path::new(".")).await.or_exit();
+            if stats.total_documents == 0 {
+                eprintln!("kibble: no sources found — add [[source]] to kibble.toml or drop files in data/raw/.");
+                eprintln!("  try: kibble init   (scaffolds a sample project you can build)");
+                return;
+            }
             println!(
                 "Build complete: {} docs -> train {} / valid {} / test {} (dropped {} dup, {} near-dup, {} semantic, {} filtered, {} rebalanced)",
                 stats.total_documents, stats.train, stats.valid, stats.test,
