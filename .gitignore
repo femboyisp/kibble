@@ -1,0 +1,14 @@
+/target
+/.superpowers/
+
+# local secrets — loaded automatically at startup, never commit
+.env
+
+# eval report output (kibble eval)
+/eval/
+
+# corpus / staging / local config — never publish
+data/
+kaggle/
+twitter
+kibble.toml

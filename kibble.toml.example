@@ -1,0 +1,88 @@
+# kibble run config — example
+#
+# Copy this to kibble.toml and edit the [[source]] entries, backends, and
+# [pack.metadata] for your own corpus. kibble.toml is gitignored so your
+# real config (sources, model names, dataset IDs) never lands in git.
+
+# ---- sources ----
+[[source]]
+path = "data/ingest/docs"                 # local docs/writeups (OCR'd or crawled)
+name = "docs"
+type = "files"
+system_prompt = "Answer accurately and technically, with correct, current details."
+
+[[source]]
+path = "data/code-sample"                 # local repos staged for a fast scan
+name = "code-repos"
+type = "codebase"
+system_prompt = "You are an expert programmer. Write correct, idiomatic, secure code."
+
+[[source]]
+path = "data/datasets/example/normalized" # a fetched/normalized HF dataset
+name = "example-dataset"
+type = "dataset"
+system_prompt = "You are a precise technical reasoner. Think step by step, then answer accurately."
+
+[index]
+# Retrieval/RAG corpus — pick the sources worth grounding answers in.
+sources = [
+  "data/ingest/docs",
+]
+
+[understand.embed]
+base_url = "http://localhost:8090/v1"
+model = "nomic"
+
+[cluster]
+k = 12
+enabled = true
+rebalance = false           # inline topic rebalancing — caps any topic at max_topic_share
+max_topic_share = 0.35
+llm_labels = false          # opt-in: LLM-named topics (reuses [ask])
+
+[eval]
+semantic = false
+
+[ask]
+base_url = "http://localhost:8000/v1"      # served LLM (empty → hard error)
+model = "your-served-model"
+max_tokens = 1024
+k = 6
+
+[web]
+# Perplexity-style web augmentation for `kibble ask --web`: web_search hits a
+# SearXNG JSON API, then fetch_page reads a promising result; web passages are
+# cited [n] alongside corpus passages. default=false → off unless --web is passed.
+base_url = ""               # empty → DuckDuckGo scrape fallback
+default = false
+max_results = 5
+
+[classify]
+enabled = false
+
+[tune]
+model = "org/base-model"
+smoke_rows = 5
+
+[[tune.phase]]
+name = "phase1"
+sources = ["docs", "code-repos", "example-dataset"]
+max_steps = 700
+
+[extract.ocr]
+base_url = "http://localhost:8091/v1"
+model = "unlimited-ocr"
+
+[pack]
+name = "example-v0.1"
+staging = "kaggle/dataset-staging"
+splits = ["train", "valid"]
+
+[[pack.include]]
+src = "data/tune/sprint"
+dest = "sprint"
+
+[pack.metadata]
+id = "example-user/example-dataset"
+title = "Example dataset — SFT training data"
+license = "other"
