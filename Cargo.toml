@@ -9,6 +9,7 @@ authors = ["Zoa Hickenlooper"]
 readme = "README.md"
 keywords = ["rag", "dataset", "ingestion", "embeddings", "cli"]
 categories = ["command-line-utilities", "text-processing"]
+exclude = ["assets/"]
 
 [[bin]]
 name = "kibble"
