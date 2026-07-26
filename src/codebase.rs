@@ -158,7 +158,7 @@ pub fn scan_codebase(source: &SourceConfig, root: &Path) -> std::io::Result<Code
         }
     }
     let load = CodebaseLoad { rows, files: file_count };
-    eprintln!("kirby: scanned {} code files under {}", load.files, root.display());
+    eprintln!("kibble: scanned {} code files under {}", load.files, root.display());
     Ok(load)
 }
 
@@ -206,7 +206,7 @@ mod tests {
         use crate::config::SourceConfig;
         use std::fs;
 
-        let root = std::env::temp_dir().join(format!("kirby_cb_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_cb_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("target")).unwrap(); // noise dir, must be skipped

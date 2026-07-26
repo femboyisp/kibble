@@ -39,7 +39,7 @@ pub fn load_raw_docs(raw_root: &Path) -> std::io::Result<Vec<Document>> {
             let text = match fs::read_to_string(&path) {
                 Ok(t) => t,
                 Err(e) => {
-                    eprintln!("kirby: skipping unreadable {}: {e}", path.display());
+                    eprintln!("kibble: skipping unreadable {}: {e}", path.display());
                     continue;
                 }
             };
@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn loads_docs_with_source_and_reference_flags() {
-        let dir = std::env::temp_dir().join(format!("kirby_corpus_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_corpus_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let raw = dir.join("raw");
         fs::create_dir_all(raw.join("twitter")).unwrap();

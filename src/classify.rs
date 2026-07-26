@@ -1,9 +1,9 @@
-//! `kirby` auto-topics (Spec B) — assign each catalog document a hierarchical topic from the
+//! `kibble` auto-topics (Spec B) — assign each catalog document a hierarchical topic from the
 //! train answer-cluster space. See docs/CATALOG.md. Opt-in via `[classify].enabled`.
 
 use crate::catalog::CatalogEntry;
 use crate::cluster::ClusterResult;
-use crate::config::KirbyConfig;
+use crate::config::KibbleConfig;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -68,7 +68,7 @@ pub fn assign_doc_topics(
 /// answer-cluster space, and write `<cat_dir>/topics.json`. Fail-soft: no embed backend /
 /// embed error / empty centroids → warn and return Ok, leaving `entries` untouched.
 pub async fn apply_auto_topics(
-    cfg: &KirbyConfig,
+    cfg: &KibbleConfig,
     repo_root: &Path,
     cat_dir: &Path,
     curated: &crate::build::CuratedSplits,
@@ -77,7 +77,7 @@ pub async fn apply_auto_topics(
 ) -> std::io::Result<()> {
     let embed = &cfg.understand.embed;
     if embed.base_url.is_empty() {
-        eprintln!("kirby: auto-topics skipped (no embed backend — set [understand.embed].base_url)");
+        eprintln!("kibble: auto-topics skipped (no embed backend — set [understand.embed].base_url)");
         return Ok(());
     }
     // 1. Collect (answer, doc_id) for every row across splits; record train indices.
@@ -97,7 +97,7 @@ pub async fn apply_auto_topics(
         }
     }
     if answers.is_empty() {
-        eprintln!("kirby: auto-topics skipped (no rows)");
+        eprintln!("kibble: auto-topics skipped (no rows)");
         return Ok(());
     }
     // 2. Embed once (cached).
@@ -105,9 +105,9 @@ pub async fn apply_auto_topics(
     let vecs = match crate::embed::EndpointEmbedder::new(embed, cfg.network.proxy.as_deref()) {
         Ok(e) => match crate::vectors::get_or_embed(&e, &store, &embed.model, &answers, embed.batch_size).await {
             Ok(v) => v,
-            Err(err) => { eprintln!("kirby: auto-topics skipped (embed failed): {err}"); return Ok(()); }
+            Err(err) => { eprintln!("kibble: auto-topics skipped (embed failed): {err}"); return Ok(()); }
         },
-        Err(err) => { eprintln!("kirby: auto-topics skipped (embed init failed): {err}"); return Ok(()); }
+        Err(err) => { eprintln!("kibble: auto-topics skipped (embed init failed): {err}"); return Ok(()); }
     };
     // 3. Centroids: reuse rebalance's in-memory clustering, else cluster fresh from train.
     let cr: ClusterResult = if let Some(c) = inline_clusters {
@@ -116,13 +116,13 @@ pub async fn apply_auto_topics(
         let train_answers: Vec<String> = train_idx.iter().map(|&i| answers[i].clone()).collect();
         let train_vecs: Vec<Vec<f32>> = train_idx.iter().map(|&i| vecs[i].clone()).collect();
         if train_answers.is_empty() {
-            eprintln!("kirby: auto-topics skipped (no train rows)");
+            eprintln!("kibble: auto-topics skipped (no train rows)");
             return Ok(());
         }
         crate::cluster::cluster_from(&train_answers, &train_vecs, cfg.cluster.k, &embed.model, cfg.cluster.min_cluster_size)
     };
     if cr.centroids.is_empty() {
-        eprintln!("kirby: auto-topics skipped (no centroids)");
+        eprintln!("kibble: auto-topics skipped (no centroids)");
         return Ok(());
     }
     // 4. Hierarchical LLM names — required. Without a working [ask] LLM (or on an
@@ -131,7 +131,7 @@ pub async fn apply_auto_topics(
     let labels = match crate::cluster::hier_labels(cfg, &cr.labels, &cr.samples).await {
         Some(names) => names,
         None => {
-            eprintln!("kirby: auto-topics skipped (no [ask] LLM or unparseable hierarchical names)");
+            eprintln!("kibble: auto-topics skipped (no [ask] LLM or unparseable hierarchical names)");
             return Ok(());
         }
     };

@@ -1,4 +1,4 @@
-//! `kirby tune` — generate the Unsloth sprint curriculum + config.yaml from the built
+//! `kibble tune` — generate the Unsloth sprint curriculum + config.yaml from the built
 //! dataset, mapping phases to sources via [tune].phase.
 
 use std::io;
@@ -29,23 +29,23 @@ pub fn plan_phases(rows: &[String], sources: &[String], phases: &[crate::config:
 
 /// Read the built dataset + source manifest, write the sprint curriculum + config.yaml.
 pub fn run_tune(repo_root: &Path) -> io::Result<()> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let tune = cfg.tune.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
-        "no [tune] table in kirby.toml — see docs/TUNE.md"))?;
+        "no [tune] table in kibble.toml — see docs/TUNE.md"))?;
     let ds = repo_root.join(&cfg.paths.dataset_dir);
     let rows: Vec<String> = std::fs::read_to_string(ds.join("train.jsonl"))
-        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "missing train.jsonl — run `kirby build` first"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "missing train.jsonl — run `kibble build` first"))?
         .lines().map(|l| l.to_string()).collect();
     let sources: Vec<String> = std::fs::read_to_string(ds.join("train.sources.jsonl"))
-        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "missing train.sources.jsonl — run `kirby build` first"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "missing train.sources.jsonl — run `kibble build` first"))?
         .lines().map(|l| l.to_string()).collect();
     if rows.len() != sources.len() {
         return Err(io::Error::new(io::ErrorKind::InvalidData,
-            format!("train.jsonl ({}) / train.sources.jsonl ({}) out of sync — re-run `kirby build`", rows.len(), sources.len())));
+            format!("train.jsonl ({}) / train.sources.jsonl ({}) out of sync — re-run `kibble build`", rows.len(), sources.len())));
     }
     for src in tune.phase.iter().flat_map(|p| &p.sources) {
         if !sources.iter().any(|s| s == src) {
-            eprintln!("kirby: tune — source '{src}' has no rows in the dataset");
+            eprintln!("kibble: tune — source '{src}' has no rows in the dataset");
         }
     }
 
@@ -98,7 +98,7 @@ pub fn run_tune(repo_root: &Path) -> io::Result<()> {
         }
     });
     std::fs::write(out_dir.join("config.yaml"), serde_json::to_string_pretty(&config)?)?;
-    println!("Wrote {} -> sprint/ + config.yaml. Next: kirby pack -> upload -> run the trainer.", out_dir.display());
+    println!("Wrote {} -> sprint/ + config.yaml. Next: kibble pack -> upload -> run the trainer.", out_dir.display());
     Ok(())
 }
 
@@ -124,14 +124,14 @@ mod tests {
 
     #[tokio::test]
     async fn run_tune_writes_sprint_and_config() {
-        let dir = std::env::temp_dir().join(format!("kirby_tune_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_tune_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ds = dir.join("data/datasets/unsloth");
         std::fs::create_dir_all(&ds).unwrap();
         std::fs::write(ds.join("train.jsonl"),
             "{\"messages\":[{\"role\":\"user\",\"content\":\"q0\"}]}\n{\"messages\":[{\"role\":\"user\",\"content\":\"q1\"}]}\n{\"messages\":[{\"role\":\"user\",\"content\":\"q2\"}]}\n").unwrap();
         std::fs::write(ds.join("train.sources.jsonl"), "a\na\nb\n").unwrap();
-        std::fs::write(dir.join("kirby.toml"), concat!(
+        std::fs::write(dir.join(crate::config::CONFIG_FILE), concat!(
             "[tune]\nmodel = \"m\"\nsmoke_rows = 1\nout = \"data/tune\"\n",
             "[[tune.phase]]\nname = \"phase1\"\nsources = [\"a\"]\nmax_steps = 300\n",
             "[[tune.phase]]\nname = \"phase2\"\nsources = [\"b\"]\nmax_steps = 400\nresume_from = \"phase1\"\n",

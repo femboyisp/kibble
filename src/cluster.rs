@@ -211,7 +211,7 @@ fn parse_labels(response: &str, k: usize) -> Option<Vec<String>> {
 /// Opt-in post-pass: replace `result.labels` with LLM-generated topic names via the
 /// `[ask]` endpoint. No-op unless `[cluster].llm_labels` and `[ask].base_url` are set.
 /// Fail-soft: any failure keeps the existing (term-based) labels; never errors.
-pub async fn apply_llm_labels(cfg: &crate::config::KirbyConfig, result: &mut ClusterResult) {
+pub async fn apply_llm_labels(cfg: &crate::config::KibbleConfig, result: &mut ClusterResult) {
     if !cfg.cluster.llm_labels || cfg.ask.base_url.is_empty() || result.labels.is_empty() {
         return;
     }
@@ -222,16 +222,16 @@ pub async fn apply_llm_labels(cfg: &crate::config::KirbyConfig, result: &mut Clu
     ];
     let client = match crate::net::build_client(cfg.network.proxy.as_deref()) {
         Ok(c) => c,
-        Err(e) => { eprintln!("kirby: LLM labels skipped ({e}) — keeping term labels"); return; }
+        Err(e) => { eprintln!("kibble: LLM labels skipped ({e}) — keeping term labels"); return; }
     };
     let key = crate::llm::env_key(&["ASK_API_KEY", "OPENAI_API_KEY"]);
     match crate::llm::chat_turn(&client, &cfg.ask.base_url, &cfg.ask.model, &key, &messages, None, crate::llm::Sampling::recommended(0.0, cfg.ask.max_tokens)).await {
         Ok((Some(content), ..)) => match parse_labels(&content, result.labels.len()) {
             Some(names) => result.labels = names,
-            None => eprintln!("kirby: LLM labels skipped (unparseable response) — keeping term labels"),
+            None => eprintln!("kibble: LLM labels skipped (unparseable response) — keeping term labels"),
         },
         Ok((None, ..)) => {}
-        Err(e) => eprintln!("kirby: LLM labels skipped ({e}) — keeping term labels"),
+        Err(e) => eprintln!("kibble: LLM labels skipped ({e}) — keeping term labels"),
     }
 }
 
@@ -259,7 +259,7 @@ fn build_hier_label_prompt(labels: &[String], samples: &[String]) -> String {
 /// Ask the [ask] LLM for hierarchical category paths (one per cluster), reusing the same
 /// chat + parse path as `apply_llm_labels`. Returns `None` (keep prior labels) on any failure:
 /// no [ask] endpoint, transport error, or unparseable/wrong-count response.
-pub async fn hier_labels(cfg: &crate::config::KirbyConfig, term_labels: &[String], samples: &[String]) -> Option<Vec<String>> {
+pub async fn hier_labels(cfg: &crate::config::KibbleConfig, term_labels: &[String], samples: &[String]) -> Option<Vec<String>> {
     if cfg.ask.base_url.is_empty() || term_labels.is_empty() {
         return None;
     }
@@ -379,7 +379,7 @@ pub fn load_clusters(path: &Path, want_model: &str) -> Option<ClusterResult> {
     let cr: ClusterResult = serde_json::from_str(&text).ok()?;
     if cr.model != want_model {
         eprintln!(
-            "kirby: clusters.json model '{}' != embed model '{}' — skipping (rebuild/re-cluster)",
+            "kibble: clusters.json model '{}' != embed model '{}' — skipping (rebuild/re-cluster)",
             cr.model, want_model
         );
         return None;
@@ -403,7 +403,7 @@ pub fn write_clusters(repo_root: &Path, out: &str, result: &ClusterResult) -> st
 /// Cluster the built dataset's answers and write `[cluster].out`. Fail-soft:
 /// no dataset / no embed backend / embed error → `Ok(None)` with a warning.
 pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io::Result<Option<ClusterResult>> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let k = k_override.unwrap_or(cfg.cluster.k);
 
     let ds = repo_root.join(&cfg.paths.dataset_dir);
@@ -417,13 +417,13 @@ pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io
         }
     }
     if answers.is_empty() {
-        eprintln!("kirby: nothing to cluster — run `kirby build` first");
+        eprintln!("kibble: nothing to cluster — run `kibble build` first");
         return Ok(None);
     }
 
     let embed = &cfg.understand.embed;
     if embed.base_url.is_empty() {
-        eprintln!("kirby: no embed backend — set [understand.embed].base_url to cluster");
+        eprintln!("kibble: no embed backend — set [understand.embed].base_url to cluster");
         return Ok(None);
     }
     let store = repo_root.join(&embed.store);
@@ -431,12 +431,12 @@ pub async fn run_cluster(repo_root: &Path, k_override: Option<usize>) -> std::io
         Ok(e) => match crate::vectors::get_or_embed(&e, &store, &embed.model, &answers, embed.batch_size).await {
             Ok(v) => v,
             Err(err) => {
-                eprintln!("kirby: clustering skipped (embed failed): {err}");
+                eprintln!("kibble: clustering skipped (embed failed): {err}");
                 return Ok(None);
             }
         },
         Err(err) => {
-            eprintln!("kirby: clustering skipped (embed init failed): {err}");
+            eprintln!("kibble: clustering skipped (embed init failed): {err}");
             return Ok(None);
         }
     };
@@ -454,10 +454,10 @@ mod tests {
     #[tokio::test]
     async fn run_cluster_none_paths() {
         // (a) no dataset at all → Ok(None)
-        let dir = std::env::temp_dir().join(format!("kirby_clus_none_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_clus_none_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("kirby.toml"),
+        std::fs::write(dir.join(crate::config::CONFIG_FILE),
             "[paths]\ndataset_dir=\"data/ds\"\n[understand.embed]\nbase_url=\"\"\n").unwrap();
         assert!(run_cluster(&dir, None).await.unwrap().is_none());
 
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn load_clusters_guards_model_and_emptiness() {
-        let dir = std::env::temp_dir().join(format!("kirby_lc_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_lc_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("clusters.json");
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn write_clusters_round_trips() {
-        let dir = std::env::temp_dir().join(format!("kirby_wc_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_wc_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let r = ClusterResult {
@@ -712,7 +712,7 @@ mod tests {
 
     #[tokio::test]
     async fn apply_llm_labels_failsoft_noop() {
-        let dir = std::env::temp_dir().join(format!("kirby_llml_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_llml_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mk = || ClusterResult {
@@ -724,15 +724,15 @@ mod tests {
         let term = vec!["term-a".to_string(), "term-b".to_string()];
 
         // flag off (default) → labels unchanged
-        std::fs::write(dir.join("kirby.toml"), "").unwrap();
-        let cfg = crate::config::load_config(&dir.join("kirby.toml"));
+        std::fs::write(dir.join(crate::config::CONFIG_FILE), "").unwrap();
+        let cfg = crate::config::load_config(&dir.join(crate::config::CONFIG_FILE));
         let mut r = mk();
         apply_llm_labels(&cfg, &mut r).await;
         assert_eq!(r.labels, term);
 
         // flag on but empty [ask].base_url → unchanged (returns before any network)
-        std::fs::write(dir.join("kirby.toml"), "[cluster]\nllm_labels=true\n[ask]\nbase_url=\"\"\n").unwrap();
-        let cfg = crate::config::load_config(&dir.join("kirby.toml"));
+        std::fs::write(dir.join(crate::config::CONFIG_FILE), "[cluster]\nllm_labels=true\n[ask]\nbase_url=\"\"\n").unwrap();
+        let cfg = crate::config::load_config(&dir.join(crate::config::CONFIG_FILE));
         let mut r = mk();
         apply_llm_labels(&cfg, &mut r).await;
         assert_eq!(r.labels, term);

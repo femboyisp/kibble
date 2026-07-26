@@ -21,7 +21,7 @@ pub fn load_registry(root: &Path) -> Registry {
     let p = root.join("registry.json");
     match std::fs::read_to_string(&p) {
         Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
-            eprintln!("kirby caps: ignoring unreadable registry.json ({e})");
+            eprintln!("kibble caps: ignoring unreadable registry.json ({e})");
             Registry::default()
         }),
         Err(_) => Registry::default(),
@@ -128,7 +128,7 @@ fn expand_home(p: &str) -> PathBuf {
 
 pub fn caps_root(cfg: &crate::config::CapsConfig, project_root: Option<&Path>) -> PathBuf {
     match project_root {
-        Some(r) => r.join(".kirby").join("caps"),
+        Some(r) => r.join(".kibble").join("caps"),
         None => expand_home(&cfg.root),
     }
 }
@@ -142,7 +142,7 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut u64) -> std::io::Result<()> {
         let path = entry.path();
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
-            eprintln!("kirby caps: skipping symlink {}", path.display());
+            eprintln!("kibble caps: skipping symlink {}", path.display());
             continue;
         }
         let dest = to.join(entry.file_name());
@@ -202,12 +202,12 @@ pub fn install(
         // dest must stay under <root>/skills
         let dest_parent_real = std::fs::canonicalize(dest.parent().unwrap_or(&skills_dir))?;
         if !dest_parent_real.starts_with(&skills_real) {
-            eprintln!("kirby caps: rejecting out-of-root skill {}", det.name);
+            eprintln!("kibble caps: rejecting out-of-root skill {}", det.name);
             continue;
         }
         if dest.exists() {
             if !force {
-                eprintln!("kirby caps: {} already installed (use --force)", det.name);
+                eprintln!("kibble caps: {} already installed (use --force)", det.name);
                 continue;
             }
             std::fs::remove_dir_all(&dest)?;
@@ -255,7 +255,7 @@ pub fn remove(root: &Path, name: &str) -> std::io::Result<bool> {
 /// Resolve a source (local path or URL) and install (or, with scan_only, just detect) its skills.
 pub async fn install_source(
     repo_root: &Path,
-    cfg: &crate::config::KirbyConfig,
+    cfg: &crate::config::KibbleConfig,
     src: &str,
     force: bool,
     project: bool,
@@ -267,7 +267,7 @@ pub async fn install_source(
     // materialize the source dir
     let mut tmp_to_clean: Option<PathBuf> = None;
     let src_dir: PathBuf = if is_url(src) {
-        let tmp = std::env::temp_dir().join(format!("kirby_caps_src_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("kibble_caps_src_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
         let proxy = crate::net::resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn install_copies_and_registers() {
-        let base = std::env::temp_dir().join(format!("kirby_inst_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_inst_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let src = base.join("src"); let root = base.join("root");
         std::fs::create_dir_all(src.join("scripts")).unwrap();
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn install_collision_skips_unless_force() {
-        let base = std::env::temp_dir().join(format!("kirby_coll_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_coll_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let src = base.join("src"); let root = base.join("root");
         std::fs::create_dir_all(&src).unwrap();
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn detect_skills_collection_no_root() {
-        let src = std::env::temp_dir().join(format!("kirby_detc_{}", std::process::id()));
+        let src = std::env::temp_dir().join(format!("kibble_detc_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&src);
         std::fs::create_dir_all(src.join("skills/alpha")).unwrap();
         std::fs::write(src.join("skills/alpha/SKILL.md"), "---\nname: alpha\ndescription: A\n---\n").unwrap();
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn detect_skills_prunes_nested_under_root_skill() {
         // a root SKILL.md means the whole repo is ONE skill; nested skills are NOT separately detected
-        let src = std::env::temp_dir().join(format!("kirby_detp_{}", std::process::id()));
+        let src = std::env::temp_dir().join(format!("kibble_detp_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&src);
         std::fs::create_dir_all(src.join("skills/inner")).unwrap();
         std::fs::write(src.join("SKILL.md"), "---\nname: top\ndescription: T\n---\n").unwrap();
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn list_and_remove() {
-        let base = std::env::temp_dir().join(format!("kirby_lr_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_lr_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let src = base.join("src"); let root = base.join("root");
         std::fs::create_dir_all(&src).unwrap();
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn scan_writes_nothing() {
-        let base = std::env::temp_dir().join(format!("kirby_scan_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_scan_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let src = base.join("src"); let root = base.join("root");
         std::fs::create_dir_all(&src).unwrap();
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn registry_round_trip() {
-        let root = std::env::temp_dir().join(format!("kirby_reg_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_reg_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let reg = Registry { skills: vec![SkillEntry {
             name: "pdf-tools".into(), description: "d".into(), source: "s".into(),
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn install_skips_symlinks_no_recursion() {
         use std::os::unix::fs::symlink;
-        let base = std::env::temp_dir().join(format!("kirby_sym_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_sym_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let src = base.join("src"); let root = base.join("root");
         std::fs::create_dir_all(&src).unwrap();

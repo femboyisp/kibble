@@ -78,7 +78,7 @@ mod tests {
     use std::path::Path;
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("kirby_records_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("kibble_records_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&d);
         d.join(name)
     }

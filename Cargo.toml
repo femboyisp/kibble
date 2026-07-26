@@ -1,15 +1,15 @@
 [package]
-name = "kirby"
+name = "kibble"
 version = "0.1.0"
 edition = "2021"
 
 [[bin]]
-name = "kirby"
+name = "kibble"
 path = "src/main.rs"
 required-features = ["full"]
 
 [lib]
-name = "kirby"
+name = "kibble"
 path = "src/lib.rs"
 
 [dependencies]

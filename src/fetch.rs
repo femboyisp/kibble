@@ -196,7 +196,7 @@ pub async fn fetch_http_dir(
         let target = dest.join(filename_from_url(&href));
         match download_to_file(client, &file_url, &target, max_bytes).await {
             Ok(n) => { files += 1; bytes += n; }
-            Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
+            Err(e) => eprintln!("kibble: skipping {file_url}: {e}"),
         }
     }
     Ok(FetchResult { handler: "http-dir".to_string(), files, bytes })
@@ -244,7 +244,7 @@ pub async fn fetch_hf_dataset(
             let target = dest.join(rfile);
             match download_to_file(client, &file_url, &target, max_bytes).await {
                 Ok(n) => { files += 1; bytes += n; }
-                Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
+                Err(e) => eprintln!("kibble: skipping {file_url}: {e}"),
             }
         }
     }
@@ -473,7 +473,7 @@ pub async fn fetch_hf_siblings(
             let target = dest.join(rfile);
             match download_to_file(client, &file_url, &target, max_bytes).await {
                 Ok(n) => { files += 1; bytes += n; }
-                Err(e) => eprintln!("kirby: skipping {file_url}: {e}"),
+                Err(e) => eprintln!("kibble: skipping {file_url}: {e}"),
             }
         }
     }
@@ -561,7 +561,7 @@ async fn download_data_capped(
                     match parquet_num_rows(&dest) {
                         Ok(nr) => rows += nr.max(0) as usize,
                         Err(e) => eprintln!(
-                            "kirby: could not read parquet row count for {}: {e} (may pull more shards than the sample needs)",
+                            "kibble: could not read parquet row count for {}: {e} (may pull more shards than the sample needs)",
                             dest.display()
                         ),
                     }
@@ -598,7 +598,7 @@ pub async fn acquire_dataset(
         let dest = raw.join(fname);
         match download_to_file(client, url, &dest, max_bytes).await {
             Ok(b) => { files += 1; bytes += b; }
-            Err(e) => eprintln!("kirby: skipping {url}: {e}"),
+            Err(e) => eprintln!("kibble: skipping {url}: {e}"),
         }
     }
     let (df, db) = download_data_capped(client, &data_pairs, &raw, max_bytes, max_rows).await?;
@@ -862,7 +862,7 @@ pub async fn fetch_gofile(
         let target = dest.join(&safe);
         match download_to_file(client, &link, &target, max_bytes).await {
             Ok(n) => { files += 1; bytes += n; }
-            Err(e) => eprintln!("kirby: skipping {link}: {e}"),
+            Err(e) => eprintln!("kibble: skipping {link}: {e}"),
         }
     }
     Ok(FetchResult { handler: "gofile".to_string(), files, bytes })
@@ -886,10 +886,10 @@ fn count_files(dir: &Path) -> usize {
 }
 
 /// Stage a URL into `<ingest_root>/<slug>/` using the configured proxy + cap. Shared by the
-/// `kirby fetch` CLI and the serve job task.
+/// `kibble fetch` CLI and the serve job task.
 pub async fn stage_url(
     repo_root: &Path,
-    cfg: &crate::config::KirbyConfig,
+    cfg: &crate::config::KibbleConfig,
     client: &reqwest::Client,
     url: &str,
     name: Option<&str>,
@@ -960,7 +960,7 @@ pub async fn run_fetch(
     map: Option<&str>,
     max_rows: Option<usize>,
 ) -> std::io::Result<FetchResult> {
-    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let cfg = load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
     let client = build_client(proxy.as_deref())
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
@@ -1026,7 +1026,7 @@ pub async fn run_fetch(
                 if report.wrote_output {
                     let sampled_note = max_rows.map(|n| format!(" (sampled ≤{n})")).unwrap_or_default();
                     println!(
-                        "Fetched [{}]: {}\n{}  schema: {} ({})   rows: {} in → {} out{}, {} dropped\n  normalized → {}\n  add to kirby.toml:\n{}",
+                        "Fetched [{}]: {}\n{}  schema: {} ({})   rows: {} in → {} out{}, {} dropped\n  normalized → {}\n  add to kibble.toml:\n{}",
                         r.handler, hf.id, branch_note,
                         report.schema.label(),
                         if map.is_some() { "override" } else { "auto" },
@@ -1094,7 +1094,7 @@ mod tests {
     async fn downloads_small_file() {
         let port = serve_once(b"hello world".to_vec(), true);
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_dl_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_dl_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("f.txt");
@@ -1106,7 +1106,7 @@ mod tests {
     #[test]
     fn extracts_zip_and_rejects_zip_slip() {
         use std::io::Write as _;
-        let dir = std::env::temp_dir().join(format!("kirby_zip_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_zip_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1140,7 +1140,7 @@ mod tests {
 
     #[test]
     fn extracts_tar_gz() {
-        let dir = std::env::temp_dir().join(format!("kirby_tgz_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_tgz_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let tgz = dir.join("a.tar.gz");
@@ -1163,7 +1163,7 @@ mod tests {
 
     #[test]
     fn rejects_tar_symlink_entry() {
-        let dir = std::env::temp_dir().join(format!("kirby_tarsym_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_tarsym_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1193,7 +1193,7 @@ mod tests {
     async fn rejects_oversized_via_stream() {
         let port = serve_once(vec![b'x'; 100], false);
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_dl_stream_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_dl_stream_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("f.bin");
@@ -1206,7 +1206,7 @@ mod tests {
     async fn http_file_downloads_and_names_from_url() {
         let port = serve_once(b"filedata".to_vec(), true);
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_hf_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_hf_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let r = fetch_http_file(&client, &format!("http://127.0.0.1:{port}/data/notes.txt"), &dir, 1000).await.unwrap();
         assert_eq!(r.files, 1);
@@ -1240,7 +1240,7 @@ mod tests {
             }
         });
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_hd_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_hd_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let r = fetch_http_dir(&client, &format!("http://127.0.0.1:{port}/"), &dir, 1000).await.unwrap();
         assert_eq!(r.files, 2); // a.txt + b.txt; ../up skipped
@@ -1273,7 +1273,7 @@ mod tests {
             }
         });
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_hfds_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_hfds_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let r = fetch_hf_dataset(&client, &format!("http://127.0.0.1:{port}/datasets/myds"), &dir, 10000).await.unwrap();
         assert_eq!(r.handler, "huggingface");
@@ -1294,7 +1294,7 @@ mod tests {
     async fn rejects_oversized_via_content_length() {
         let port = serve_once(vec![b'x'; 100], true);
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_dl_big_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_dl_big_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("f.bin");
@@ -1317,7 +1317,7 @@ mod tests {
     async fn dropbox_downloads_direct_file() {
         let port = serve_once(b"dropbox body".to_vec(), true);
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_db_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_db_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // the mock ignores the path; a dropbox-shaped URL on localhost
         let url = format!("http://127.0.0.1:{port}/s/abc/note.txt?dl=0");
@@ -1350,7 +1350,7 @@ mod tests {
             }
         });
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_gd_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_gd_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let url = format!("http://127.0.0.1:{port}/file/d/FILEID/view");
         let r = fetch_gdrive(&client, &url, &dir, 10000).await.unwrap();
@@ -1381,7 +1381,7 @@ mod tests {
             }
         });
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_mf_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_mf_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let url = format!("http://127.0.0.1:{port}/file/abc/real.bin/file");
         let r = fetch_mediafire(&client, &url, &dir, 10000).await.unwrap();
@@ -1393,7 +1393,7 @@ mod tests {
     async fn mediafire_errors_without_button() {
         let port = serve_once(b"<html><body>no button here</body></html>".to_vec(), true);
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_mf2_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_mf2_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let url = format!("http://127.0.0.1:{port}/file/x/y/file");
         assert!(fetch_mediafire(&client, &url, &dir, 10000).await.is_err());
@@ -1423,7 +1423,7 @@ mod tests {
             }
         });
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_gf_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_gf_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let url = format!("http://127.0.0.1:{port}/d/CONTENTID");
         let r = fetch_gofile(&client, &url, &dir, 10000).await.unwrap();
@@ -1435,11 +1435,11 @@ mod tests {
     #[tokio::test]
     async fn run_fetch_stages_http_file_into_ingest_root() {
         let port = serve_once(b"staged body".to_vec(), true);
-        let root = std::env::temp_dir().join(format!("kirby_runfetch_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_runfetch_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         // default [fetch] ⇒ ingest_root data/ingest
-        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "").unwrap();
         let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl"), None, None).await.unwrap();
         assert_eq!(r.files, 1);
         assert_eq!(std::fs::read_to_string(root.join("data/ingest/mydl/note.txt")).unwrap(), "staged body");
@@ -1541,10 +1541,10 @@ mod tests {
                 }
             }
         });
-        let root = std::env::temp_dir().join(format!("kirby_rf_ds_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_rf_ds_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "").unwrap();
         let url = format!("http://127.0.0.1:{port}/datasets/myset");
         let r = run_fetch(&root, &url, None, None, None).await.unwrap();
         assert_eq!(r.handler, "hf-dataset");
@@ -1586,10 +1586,10 @@ mod tests {
                 }
             }
         });
-        let root = std::env::temp_dir().join(format!("kirby_rf_m_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_rf_m_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "").unwrap();
         let url = format!("http://127.0.0.1:{port}/user/mymodel");
         let r = run_fetch(&root, &url, None, None, None).await.unwrap();
         assert_eq!(r.handler, "hf-model");
@@ -1601,10 +1601,10 @@ mod tests {
     #[tokio::test]
     async fn run_fetch_non_hf_still_lands_in_ingest_root() {
         let port = serve_once(b"staged body".to_vec(), true);
-        let root = std::env::temp_dir().join(format!("kirby_rf_ing_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_rf_ing_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "").unwrap();
         let r = run_fetch(&root, &format!("http://127.0.0.1:{port}/x/note.txt"), Some("mydl"), None, None).await.unwrap();
         assert_eq!(r.files, 1);
         assert_eq!(std::fs::read_to_string(root.join("data/ingest/mydl/note.txt")).unwrap(), "staged body");
@@ -1636,7 +1636,7 @@ mod tests {
         let body: String = (0..100).map(|i| format!("{{\"n\":{i}}}\n")).collect();
         let port = serve_n(body.into_bytes(), 1, true);
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_js_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_js_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let dest = dir.join("s.jsonl");
         let n = download_jsonl_sampled(&client, &format!("http://127.0.0.1:{port}/"), &dest, 10, 1_000_000).await.unwrap();
@@ -1648,7 +1648,7 @@ mod tests {
     async fn jsonl_sampled_captures_trailing_line_without_newline() {
         let port = serve_n(b"{\"a\":1}\n{\"a\":2}".to_vec(), 1, true); // 2nd line has no trailing \n
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_js2_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_js2_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let dest = dir.join("s.jsonl");
         let n = download_jsonl_sampled(&client, &format!("http://127.0.0.1:{port}/"), &dest, 100, 1_000_000).await.unwrap();
@@ -1663,7 +1663,7 @@ mod tests {
         use parquet::file::writer::SerializedFileWriter;
         use parquet::schema::parser::parse_message_type;
         use std::sync::Arc;
-        let dir = std::env::temp_dir().join(format!("kirby_pq_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_pq_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.parquet");
@@ -1733,7 +1733,7 @@ mod tests {
             }
         });
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_acq_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_acq_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (fr, report, branch) = acquire_dataset(&client, &format!("http://127.0.0.1:{port}"), "u/d", &dir, 1_000_000, None, None).await.unwrap();
         assert_eq!(branch, "main");
@@ -1754,7 +1754,7 @@ mod tests {
             use parquet::file::writer::SerializedFileWriter;
             use parquet::schema::parser::parse_message_type;
             use std::sync::Arc;
-            let tmp = std::env::temp_dir().join(format!("kirby_acqpq_{}.parquet", std::process::id()));
+            let tmp = std::env::temp_dir().join(format!("kibble_acqpq_{}.parquet", std::process::id()));
             let schema = parse_message_type("message s { REQUIRED BYTE_ARRAY prompt (UTF8); REQUIRED BYTE_ARRAY response (UTF8); }").unwrap();
             let props = Arc::new(WriterProperties::builder().build());
             let f = std::fs::File::create(&tmp).unwrap();
@@ -1791,7 +1791,7 @@ mod tests {
             }
         });
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_acq2_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_acq2_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (_fr, report, branch) = acquire_dataset(&client, &format!("http://127.0.0.1:{port}"), "u/d", &dir, 10_000_000, None, None).await.unwrap();
         assert_eq!(branch, "refs/convert/parquet");
@@ -1829,10 +1829,10 @@ mod tests {
                 }
             }
         });
-        let root = std::env::temp_dir().join(format!("kirby_rfsamp_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_rfsamp_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "").unwrap();
         let url = format!("http://127.0.0.1:{port}/datasets/u/samp");
         let r = run_fetch(&root, &url, None, None, Some(2)).await.unwrap();
         assert_eq!(r.handler, "hf-dataset");

@@ -1120,7 +1120,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kirby"
+name = "kibble"
 version = "0.1.0"
 dependencies = [
  "aes 0.9.1",

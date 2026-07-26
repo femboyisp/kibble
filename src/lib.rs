@@ -1,5 +1,4 @@
-//! kirby as a library: retrieval + ask (and, under the default `full` feature,
-//! the whole ingest/build/crawl/serve toolkit). See docs/superpowers/specs/2026-07-22-kirby-lib-target-design.md.
+//! kibble as a library: retrieval + ask, plus the full toolkit under the default `full` feature.
 pub mod bm25;
 #[cfg(feature = "full")]
 pub mod caps;

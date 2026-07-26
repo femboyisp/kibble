@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn preserves_email_addresses() {
         assert_eq!(clean_text("email me@example.com here"), "email me@example.com here");
-        assert_eq!(clean_text("ping zoa@femboy.zip ok"), "ping zoa@femboy.zip ok");
+        assert_eq!(clean_text("ping user@example.com ok"), "ping user@example.com ok");
     }
 
     #[test]

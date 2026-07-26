@@ -40,7 +40,7 @@ pub fn pull_repo(dest: &Path, proxy: Option<&str>) -> std::io::Result<()> {
 ///
 /// When `proxy` is `None`, the git child process inherits the ambient
 /// environment, including `http_proxy`, `https_proxy`, and `all_proxy`.
-/// KIRBY intentionally does **not** scrub those variables; callers that
+/// KIBBLE intentionally does **not** scrub those variables; callers that
 /// need a proxy-free clone should unset them before calling this function.
 pub fn clone_repo(url: &str, dest: &Path, proxy: Option<&str>) -> std::io::Result<()> {
     if url.starts_with('-') {
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn clone_repo_rejects_dash_leading_url() {
         let dest = std::env::temp_dir()
-            .join(format!("kirby_dash_test_{}", std::process::id()));
+            .join(format!("kibble_dash_test_{}", std::process::id()));
         let result = clone_repo("--upload-pack=evil", &dest, None);
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidInput);
@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn pull_repo_fast_forwards_a_clone() {
-        let base = std::env::temp_dir().join(format!("kirby_pull_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_pull_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let src = base.join("src");
         fs::create_dir_all(&src).unwrap();
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn clone_repo_clones_local_repo_and_reuses() {
         // Build a real source git repo in a temp dir (no network).
-        let base = std::env::temp_dir().join(format!("kirby_git_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_git_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let src = base.join("src_repo");
         fs::create_dir_all(&src).unwrap();

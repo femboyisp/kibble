@@ -73,7 +73,7 @@ fn load_from(start: &Path) -> usize {
         }
     }
     if n > 0 {
-        eprintln!("kirby: loaded {n} env var(s) from {}", path.display());
+        eprintln!("kibble: loaded {n} env var(s) from {}", path.display());
     }
     n
 }
@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn find_walks_up_to_parent() {
-        let base = std::env::temp_dir().join(format!("kirby_dotenv_find_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_dotenv_find_{}", std::process::id()));
         let nested = base.join("a").join("b");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(base.join(".env"), "X=1\n").unwrap();
@@ -131,21 +131,21 @@ mod tests {
 
     #[test]
     fn load_sets_and_respects_existing() {
-        let dir = std::env::temp_dir().join(format!("kirby_dotenv_load_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_dotenv_load_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // NEW var gets set; PRESET var is NOT overridden (real env wins).
         std::fs::write(
             dir.join(".env"),
-            "KIRBY_DOTENV_NEW=fromfile\nKIRBY_DOTENV_PRESET=fromfile\n",
+            "KIBBLE_DOTENV_NEW=fromfile\nKIBBLE_DOTENV_PRESET=fromfile\n",
         )
         .unwrap();
-        std::env::set_var("KIRBY_DOTENV_PRESET", "fromenv");
+        std::env::set_var("KIBBLE_DOTENV_PRESET", "fromenv");
         let n = load_from(&dir);
         assert_eq!(n, 1); // only the NEW one
-        assert_eq!(std::env::var("KIRBY_DOTENV_NEW").unwrap(), "fromfile");
-        assert_eq!(std::env::var("KIRBY_DOTENV_PRESET").unwrap(), "fromenv");
-        std::env::remove_var("KIRBY_DOTENV_NEW");
-        std::env::remove_var("KIRBY_DOTENV_PRESET");
+        assert_eq!(std::env::var("KIBBLE_DOTENV_NEW").unwrap(), "fromfile");
+        assert_eq!(std::env::var("KIBBLE_DOTENV_PRESET").unwrap(), "fromenv");
+        std::env::remove_var("KIBBLE_DOTENV_NEW");
+        std::env::remove_var("KIBBLE_DOTENV_PRESET");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

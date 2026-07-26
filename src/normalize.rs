@@ -333,7 +333,7 @@ pub fn normalize_dataset(
         let records = match crate::records::read_records(f, None) {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("kirby: skipping unreadable data file {}: {e}", f.display());
+                eprintln!("kibble: skipping unreadable data file {}: {e}", f.display());
                 continue;
             }
         };
@@ -512,7 +512,7 @@ mod tests {
     }
 
     fn tmp_dir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("kirby_norm_{}_{}", tag, std::process::id()));
+        let d = std::env::temp_dir().join(format!("kibble_norm_{}_{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

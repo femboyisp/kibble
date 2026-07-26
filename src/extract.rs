@@ -99,7 +99,7 @@ pub async fn ocr_image(
     if !ocr.base_url.is_empty() {
         match ocr_endpoint(client, ocr, path).await {
             Ok(t) => return Ok(t),
-            Err(e) => { if ocr.cli.is_empty() { return Err(e); } eprintln!("kirby: ocr endpoint failed, trying cli: {e}"); }
+            Err(e) => { if ocr.cli.is_empty() { return Err(e); } eprintln!("kibble: ocr endpoint failed, trying cli: {e}"); }
         }
     }
     if !ocr.cli.is_empty() {
@@ -145,7 +145,7 @@ pub async fn transcribe_audio(
     if !tr.base_url.is_empty() {
         match transcribe_endpoint(client, tr, path).await {
             Ok(t) => return Ok(t),
-            Err(e) => { if tr.cli.is_empty() { return Err(e); } eprintln!("kirby: transcribe endpoint failed, trying cli: {e}"); }
+            Err(e) => { if tr.cli.is_empty() { return Err(e); } eprintln!("kibble: transcribe endpoint failed, trying cli: {e}"); }
         }
     }
     if !tr.cli.is_empty() {
@@ -198,7 +198,7 @@ pub async fn run_extract(
     out_override: Option<&str>,
     skip_unsupported: bool,
 ) -> std::io::Result<usize> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let proxy = crate::net::resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
     let client = crate::net::build_client(proxy.as_deref())
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
@@ -224,7 +224,7 @@ pub async fn run_extract(
             }
             Err(e) => {
                 if skip_unsupported && e.kind() == std::io::ErrorKind::Unsupported {
-                    eprintln!("kirby: skipping {}: {e}", path.display());
+                    eprintln!("kibble: skipping {}: {e}", path.display());
                 } else {
                     return Err(e);
                 }
@@ -243,7 +243,7 @@ async fn pdf_render_ocr(
         return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
             format!("no pdf render backend for {}", path.display())));
     }
-    let tmp = std::env::temp_dir().join(format!("kirby_pdf_{}_{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::SeqCst)));
+    let tmp = std::env::temp_dir().join(format!("kibble_pdf_{}_{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let prefix = tmp.join("page");
@@ -276,7 +276,7 @@ async fn pdf_render_ocr(
     for png in &pngs {
         match ocr_image(client, &cfg.ocr, png).await {
             Ok(t) => parts.push(t),
-            Err(e) => eprintln!("kirby: page ocr failed for {}: {e}", png.display()),
+            Err(e) => eprintln!("kibble: page ocr failed for {}: {e}", png.display()),
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
@@ -325,7 +325,7 @@ pub async fn extract_video(
         return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
             format!("no video backend for {}", path.display())));
     }
-    let tmp = std::env::temp_dir().join(format!("kirby_vid_{}_{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::SeqCst)));
+    let tmp = std::env::temp_dir().join(format!("kibble_vid_{}_{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let audio = tmp.join("audio.wav");
@@ -380,7 +380,7 @@ mod tests {
                 let _ = s.write_all(head.as_bytes()); let _ = s.write_all(body.as_bytes());
             }
         });
-        let dir = std::env::temp_dir().join(format!("kirby_ocr_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ocr_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let img = dir.join("x.png"); std::fs::write(&img, b"\x89PNG fake bytes").unwrap();
         let ocr = crate::config::OcrConfig { base_url: format!("http://127.0.0.1:{port}/v1"), model: "m".into(), cli: String::new() };
@@ -391,7 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn ocr_via_cli_fallback() {
-        let dir = std::env::temp_dir().join(format!("kirby_ocrcli_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ocrcli_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let img = dir.join("y.png"); std::fs::write(&img, b"bytes").unwrap();
         // a stub "ocr" binary that echoes canned text (ignores args)
@@ -409,7 +409,7 @@ mod tests {
     async fn ocr_endpoint_fail_falls_back_to_cli() {
         // base_url points at a dead port (endpoint errors) AND a cli stub is set →
         // the fallback chain must reach the cli, not return the endpoint error.
-        let dir = std::env::temp_dir().join(format!("kirby_ocrfb_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ocrfb_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let img = dir.join("z.png"); std::fs::write(&img, b"bytes").unwrap();
         let stub = dir.join("stub_ocr2.sh");
@@ -439,7 +439,7 @@ mod tests {
                 let _ = s.write_all(head.as_bytes()); let _ = s.write_all(body.as_bytes());
             }
         });
-        let dir = std::env::temp_dir().join(format!("kirby_tr_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_tr_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let aud = dir.join("a.mp3"); std::fs::write(&aud, b"audio bytes").unwrap();
         let tr = crate::config::TranscribeConfig { base_url: format!("http://127.0.0.1:{port}/v1"), model: "whisper-1".into(), cli: String::new() };
@@ -450,7 +450,7 @@ mod tests {
 
     #[tokio::test]
     async fn transcribe_via_cli_fallback() {
-        let dir = std::env::temp_dir().join(format!("kirby_trcli_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_trcli_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let aud = dir.join("a.wav"); std::fs::write(&aud, b"x").unwrap();
         let stub = dir.join("stub_tr.sh");
@@ -477,12 +477,12 @@ mod tests {
                 let _ = s.write_all(head.as_bytes()); let _ = s.write_all(body.as_bytes());
             }
         });
-        let root = std::env::temp_dir().join(format!("kirby_runext_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_runext_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("in")).unwrap();
         std::fs::write(root.join("in/pic.png"), b"img").unwrap();
         std::fs::write(root.join("in/note.md"), "plain note text").unwrap();
-        std::fs::write(root.join("kirby.toml"),
+        std::fs::write(root.join(crate::config::CONFIG_FILE),
             format!("[extract.ocr]\nbase_url=\"http://127.0.0.1:{port}/v1\"\nmodel=\"m\"\n")).unwrap();
 
         let n = run_extract(&root, &root.join("in"), None, false).await.unwrap();
@@ -494,11 +494,11 @@ mod tests {
     #[tokio::test]
     async fn run_extract_single_file_uses_filename() {
         // a single-file input must stage at <out>/<filename>.txt, not <out>/.txt
-        let root = std::env::temp_dir().join(format!("kirby_extsingle_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_extsingle_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("solo.md"), "just one file").unwrap();
-        std::fs::write(root.join("kirby.toml"), "").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "").unwrap();
         let n = run_extract(&root, &root.join("solo.md"), None, false).await.unwrap();
         assert_eq!(n, 1);
         assert_eq!(std::fs::read_to_string(root.join("data/extracted/solo.md.txt")).unwrap(), "just one file");
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn pdf_text_layer_extracts_embedded_text() {
-        let dir = std::env::temp_dir().join(format!("kirby_pdftxt_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_pdftxt_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let pdf = dir.join("hello.pdf");
         // A valid single-page PDF with a proper xref table, startxref and %%EOF.
@@ -541,7 +541,7 @@ startxref\n404\n\
 
     #[tokio::test]
     async fn extract_pdf_renders_and_ocrs_when_no_text_layer() {
-        let dir = std::env::temp_dir().join(format!("kirby_pdfren_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_pdfren_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         // a "pdf" with no extractable text layer → forces the render path
         let pdf = dir.join("scan.pdf"); std::fs::write(&pdf, b"not a real pdf text layer").unwrap();
@@ -566,7 +566,7 @@ startxref\n404\n\
 
     #[test]
     fn pdf_text_layer_returns_none_on_bad_pdf_without_panicking() {
-        let dir = std::env::temp_dir().join(format!("kirby_pdftext_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_pdftext_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("bad.pdf");
@@ -580,7 +580,7 @@ startxref\n404\n\
     async fn extract_pdf_errors_when_all_pages_fail_ocr() {
         // render succeeds (a page png is produced) but OCR fails on every page →
         // must error, not silently return empty text.
-        let dir = std::env::temp_dir().join(format!("kirby_pdfallfail_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_pdfallfail_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let pdf = dir.join("scan.pdf"); std::fs::write(&pdf, b"no text layer here").unwrap();
         let render = dir.join("stub_render.sh");
@@ -600,7 +600,7 @@ startxref\n404\n\
 
     #[tokio::test]
     async fn extract_video_pulls_audio_and_transcribes() {
-        let dir = std::env::temp_dir().join(format!("kirby_vid_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_vid_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let vid = dir.join("clip.mp4"); std::fs::write(&vid, b"fake video bytes").unwrap();
         // stub ffmpeg: write a fake audio file at the LAST arg (the output path)
@@ -624,7 +624,7 @@ startxref\n404\n\
 
     #[test]
     fn extract_office_converts_to_text() {
-        let dir = std::env::temp_dir().join(format!("kirby_off_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_off_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let doc = dir.join("report.docx"); std::fs::write(&doc, b"fake docx bytes").unwrap();
         // stub office converter: echo plain text (ignores args)
@@ -641,7 +641,7 @@ startxref\n404\n\
 
     #[test]
     fn safe_cli_path_makes_absolute() {
-        let dir = std::env::temp_dir().join(format!("kirby_safearg_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_safearg_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("-dashname.txt"); std::fs::write(&f, b"x").unwrap();
         let safe = safe_cli_path(&f);

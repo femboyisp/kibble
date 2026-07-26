@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn normalizes_injects_and_wraps() {
-        let dir = std::env::temp_dir().join(format!("kirby_ds_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ds_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let p = dir.join("d.jsonl");
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn resolves_largest_jsonl_in_dir() {
-        let dir = std::env::temp_dir().join(format!("kirby_dsdir_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_dsdir_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("small.jsonl"), "x").unwrap();
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn skips_non_string_content_turn_not_whole_row() {
         let dir = std::env::temp_dir()
-            .join(format!("kirby_ds_nonstr_{}", std::process::id()));
+            .join(format!("kibble_ds_nonstr_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let p = dir.join("d.jsonl");

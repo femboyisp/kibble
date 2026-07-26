@@ -1,7 +1,7 @@
-//! `kirby train` — run a user-configured trainer command against the tune package
-//! produced by `kirby tune`. Backend-agnostic: the argv is entirely user-specified.
+//! `kibble train` — run a user-configured trainer command against the tune package
+//! produced by `kibble tune`. Backend-agnostic: the argv is entirely user-specified.
 
-use crate::config::KirbyConfig;
+use crate::config::KibbleConfig;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -10,11 +10,11 @@ const DEFAULT_TUNE_OUT: &str = "data/tune";
 
 /// Resolve the [train] command into a concrete argv + working directory.
 /// Pure except for existence checks on the tune package. No process is spawned.
-pub fn resolve_train(cfg: &KirbyConfig, repo_root: &Path, extra: &[String]) -> io::Result<(Vec<String>, PathBuf)> {
+pub fn resolve_train(cfg: &KibbleConfig, repo_root: &Path, extra: &[String]) -> io::Result<(Vec<String>, PathBuf)> {
     let train = cfg.train.clone().unwrap_or_default();
     if train.command.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput,
-            "[train].command is not set in kirby.toml. Examples:\n  \
+            "[train].command is not set in kibble.toml. Examples:\n  \
              # unsloth (Kaggle):  command = [\"python\", \"scripts/train_kaggle.py\", \"--config\", \"{config}\"]\n  \
              # MLX (local):       command = [\"mlx_lm.lora\", \"--config\", \"{config}\"]"));
     }
@@ -27,7 +27,7 @@ pub fn resolve_train(cfg: &KirbyConfig, repo_root: &Path, extra: &[String]) -> i
     let config_yaml = out_dir.join("config.yaml");
     if !config_yaml.exists() || !sprint_has_phase(&out_dir) {
         return Err(io::Error::new(io::ErrorKind::NotFound,
-            format!("tune package not found at {} — run 'kirby tune' first", out_dir.display())));
+            format!("tune package not found at {} — run 'kibble tune' first", out_dir.display())));
     }
     let model = cfg.tune.as_ref().map(|t| t.model.clone()).unwrap_or_default();
     let config_s = config_yaml.to_string_lossy();
@@ -56,7 +56,7 @@ pub fn resolve_train(cfg: &KirbyConfig, repo_root: &Path, extra: &[String]) -> i
 /// Load config, resolve the command, and either print it (`--dry-run`) or spawn it
 /// (inheriting stdio so output streams live) and propagate its exit code.
 pub fn run_train(repo_root: &Path, dry_run: bool, extra: &[String]) -> io::Result<()> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let (argv, cwd) = resolve_train(&cfg, repo_root, extra)?;
     if dry_run {
         println!("would run: {}", argv.join(" "));
@@ -106,12 +106,12 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// Build a temp repo with a kirby.toml body + a valid tune package, return its root.
+    /// Build a temp repo with a kibble.toml body + a valid tune package, return its root.
     fn scaffold(toml_body: &str, with_package: bool) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("kirby_train_{}_{}", std::process::id(), toml_body.len()));
+        let root = std::env::temp_dir().join(format!("kibble_train_{}_{}", std::process::id(), toml_body.len()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("kirby.toml"), toml_body).unwrap();
+        fs::write(root.join(crate::config::CONFIG_FILE), toml_body).unwrap();
         if with_package {
             let tune = root.join("data/tune");
             fs::create_dir_all(tune.join("sprint/p1")).unwrap();
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn resolves_placeholders_to_absolute_paths() {
         let root = scaffold("[tune]\nmodel = \"m/x\"\n[train]\ncommand = [\"python\", \"t.py\", \"--config\", \"{config}\", \"--model\", \"{model}\", \"--sprint\", \"{sprint_dir}\", \"--out\", \"{out_dir}\"]\n", true);
-        let cfg = crate::config::load_config(&root.join("kirby.toml"));
+        let cfg = crate::config::load_config(&root.join(crate::config::CONFIG_FILE));
         let (argv, cwd) = resolve_train(&cfg, &root, &[]).unwrap();
         assert_eq!(argv[0], "python");
         assert_eq!(argv[3], root.join("data/tune/config.yaml").to_string_lossy());
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn appends_extra_args_substituted() {
         let root = scaffold("[train]\ncommand = [\"t\"]\n", true);
-        let cfg = crate::config::load_config(&root.join("kirby.toml"));
+        let cfg = crate::config::load_config(&root.join(crate::config::CONFIG_FILE));
         let (argv, _) = resolve_train(&cfg, &root, &["--config".into(), "{config}".into()]).unwrap();
         assert_eq!(argv[0], "t");
         assert_eq!(argv[1], "--config");
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn explicit_cwd_is_honored() {
         let root = scaffold("[train]\ncommand = [\"t\"]\ncwd = \"data/tune/sprint\"\n", true);
-        let cfg = crate::config::load_config(&root.join("kirby.toml"));
+        let cfg = crate::config::load_config(&root.join(crate::config::CONFIG_FILE));
         let (_, cwd) = resolve_train(&cfg, &root, &[]).unwrap();
         assert_eq!(cwd, root.join("data/tune/sprint"));
         fs::remove_dir_all(&root).ok();
@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn empty_command_errors_with_both_backends() {
         let root = scaffold("[train]\ncommand = []\n", true);
-        let cfg = crate::config::load_config(&root.join("kirby.toml"));
+        let cfg = crate::config::load_config(&root.join(crate::config::CONFIG_FILE));
         let e = resolve_train(&cfg, &root, &[]).unwrap_err().to_string();
         assert!(e.contains("train_kaggle.py"), "mentions unsloth example: {e}");
         assert!(e.contains("mlx_lm.lora"), "mentions MLX example: {e}");
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn unknown_placeholder_errors() {
         let root = scaffold("[train]\ncommand = [\"t\", \"{bogus}\"]\n", true);
-        let cfg = crate::config::load_config(&root.join("kirby.toml"));
+        let cfg = crate::config::load_config(&root.join(crate::config::CONFIG_FILE));
         let e = resolve_train(&cfg, &root, &[]).unwrap_err().to_string();
         assert!(e.contains("bogus"), "names the bad token: {e}");
         fs::remove_dir_all(&root).ok();
@@ -191,9 +191,9 @@ mod tests {
     #[test]
     fn missing_package_errors_pointing_at_tune() {
         let root = scaffold("[train]\ncommand = [\"t\", \"{config}\"]\n", false);
-        let cfg = crate::config::load_config(&root.join("kirby.toml"));
+        let cfg = crate::config::load_config(&root.join(crate::config::CONFIG_FILE));
         let e = resolve_train(&cfg, &root, &[]).unwrap_err().to_string();
-        assert!(e.contains("kirby tune"), "points at kirby tune: {e}");
+        assert!(e.contains("kibble tune"), "points at kibble tune: {e}");
         fs::remove_dir_all(&root).ok();
     }
 

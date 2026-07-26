@@ -42,7 +42,7 @@ pub struct RebalanceOutcome {
 /// those centroids, and return the drop indices plus the clustering to persist.
 /// Fail-soft: rebalance off / empty answers / empty base_url / embed error → `Ok(None)`.
 pub async fn rebalance_inline(repo_root: &Path, train_answers: &[String]) -> std::io::Result<Option<RebalanceOutcome>> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     if !cfg.cluster.rebalance || train_answers.is_empty() || cfg.understand.embed.base_url.is_empty() {
         return Ok(None);
     }
@@ -50,9 +50,9 @@ pub async fn rebalance_inline(repo_root: &Path, train_answers: &[String]) -> std
     let vecs = match crate::embed::EndpointEmbedder::new(&cfg.understand.embed, cfg.network.proxy.as_deref()) {
         Ok(e) => match crate::vectors::get_or_embed(&e, &store_dir, &cfg.understand.embed.model, train_answers, cfg.understand.embed.batch_size).await {
             Ok(v) => v,
-            Err(err) => { eprintln!("kirby: rebalance skipped (embed failed): {err}"); return Ok(None); }
+            Err(err) => { eprintln!("kibble: rebalance skipped (embed failed): {err}"); return Ok(None); }
         },
-        Err(err) => { eprintln!("kirby: rebalance skipped (embed init failed): {err}"); return Ok(None); }
+        Err(err) => { eprintln!("kibble: rebalance skipped (embed init failed): {err}"); return Ok(None); }
     };
     if vecs.is_empty() {
         return Ok(None);
@@ -146,21 +146,21 @@ mod tests {
 
     #[tokio::test]
     async fn rebalance_inline_failsoft() {
-        let dir = std::env::temp_dir().join(format!("kirby_rbi_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_rbi_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ans = vec!["a".to_string(), "b".to_string()];
 
         // rebalance disabled (default) → None
-        std::fs::write(dir.join("kirby.toml"), "[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n").unwrap();
+        std::fs::write(dir.join(crate::config::CONFIG_FILE), "[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n").unwrap();
         assert!(rebalance_inline(&dir, &ans).await.unwrap().is_none());
 
         // enabled but embed backend unreachable → None (fail-soft, no panic)
-        std::fs::write(dir.join("kirby.toml"), "[cluster]\nrebalance=true\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\nmodel=\"nomic\"\n").unwrap();
+        std::fs::write(dir.join(crate::config::CONFIG_FILE), "[cluster]\nrebalance=true\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\nmodel=\"nomic\"\n").unwrap();
         assert!(rebalance_inline(&dir, &ans).await.unwrap().is_none());
 
         // enabled but empty base_url → None
-        std::fs::write(dir.join("kirby.toml"), "[cluster]\nrebalance=true\n[understand.embed]\nbase_url=\"\"\n").unwrap();
+        std::fs::write(dir.join(crate::config::CONFIG_FILE), "[cluster]\nrebalance=true\n[understand.embed]\nbase_url=\"\"\n").unwrap();
         assert!(rebalance_inline(&dir, &ans).await.unwrap().is_none());
 
         std::fs::remove_dir_all(&dir).ok();

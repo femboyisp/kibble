@@ -163,12 +163,12 @@ mod tests {
 
     #[test]
     fn env_key_picks_first_present() {
-        std::env::set_var("KIRBY_LLM_TEST_A", "");
-        std::env::set_var("KIRBY_LLM_TEST_B", "beta");
-        assert_eq!(env_key(&["KIRBY_LLM_TEST_A", "KIRBY_LLM_TEST_B"]), "beta");
-        assert_eq!(env_key(&["KIRBY_LLM_TEST_MISSING"]), "");
-        std::env::remove_var("KIRBY_LLM_TEST_A");
-        std::env::remove_var("KIRBY_LLM_TEST_B");
+        std::env::set_var("KIBBLE_LLM_TEST_A", "");
+        std::env::set_var("KIBBLE_LLM_TEST_B", "beta");
+        assert_eq!(env_key(&["KIBBLE_LLM_TEST_A", "KIBBLE_LLM_TEST_B"]), "beta");
+        assert_eq!(env_key(&["KIBBLE_LLM_TEST_MISSING"]), "");
+        std::env::remove_var("KIBBLE_LLM_TEST_A");
+        std::env::remove_var("KIBBLE_LLM_TEST_B");
     }
 
     #[tokio::test]

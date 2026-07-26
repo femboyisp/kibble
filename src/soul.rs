@@ -175,11 +175,11 @@ mod tests {
 
     fn sample_toml() -> &'static str {
         r#"
-name = "kirby-assistant"
+name = "kibble-assistant"
 version = "0.1.0"
 description = "test"
 [persona]
-system_prompt = "You are Kirby."
+system_prompt = "You are Kibble."
 [persona.prompts]
 blog = "Write like a blog."
 [sampling]
@@ -194,13 +194,13 @@ parameters = "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}
 
     #[test]
     fn parse_soul_reads_all() {
-        let dir = std::env::temp_dir().join(format!("kirby_soul_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_soul_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("soul.toml");
         std::fs::write(&p, sample_toml()).unwrap();
         let s = parse_soul(&p).unwrap();
-        assert_eq!(s.name, "kirby-assistant");
-        assert_eq!(s.persona.system_prompt.as_deref(), Some("You are Kirby."));
+        assert_eq!(s.name, "kibble-assistant");
+        assert_eq!(s.persona.system_prompt.as_deref(), Some("You are Kibble."));
         assert_eq!(s.tools.len(), 1);
         assert_eq!(s.sampling.temperature, Some(0.6));
     }
@@ -208,7 +208,7 @@ parameters = "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}
     #[test]
     fn resolve_default_prompt_cases() {
         let s: SoulConfig = toml::from_str(sample_toml()).unwrap();
-        assert_eq!(resolve_default_prompt(&s).unwrap(), "You are Kirby."); // default = system_prompt
+        assert_eq!(resolve_default_prompt(&s).unwrap(), "You are Kibble."); // default = system_prompt
         let named: SoulConfig = toml::from_str("name=\"x\"\nversion=\"1\"\n[persona]\ndefault=\"blog\"\n[persona.prompts]\nblog=\"B\"\n").unwrap();
         assert_eq!(resolve_default_prompt(&named).unwrap(), "B");
         let none: SoulConfig = toml::from_str("name=\"x\"\nversion=\"1\"\n").unwrap();
@@ -265,14 +265,14 @@ parameters = "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}
 
     #[test]
     fn run_soul_build_emits_bundle() {
-        let dir = std::env::temp_dir().join(format!("kirby_soulb_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_soulb_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("base.jinja"), "{% set soul = \"{{SOUL_DEFAULT_SYSTEM}}\" %}body").unwrap();
         std::fs::write(dir.join("soul.toml"), r#"
 name = "s"
 version = "0.1.0"
 [persona]
-system_prompt = "You are Kirby.\nBe direct."
+system_prompt = "You are Kibble.\nBe direct."
 [sampling]
 temperature = 0.6
 [[tool]]
@@ -283,14 +283,14 @@ base = "base.jinja"
 "#).unwrap();
         let out = dir.join("dist");
         let m = run_soul_build(&dir.join("soul.toml"), &out).unwrap();
-        assert_eq!(m.default_prompt, "You are Kirby.\nBe direct.");
+        assert_eq!(m.default_prompt, "You are Kibble.\nBe direct.");
         assert!(!m.sha256.is_empty());
         for f in ["generation_config.json", "system_prompt.txt", "tools.json", "chat_template.jinja", "manifest.json"] {
             assert!(out.join(f).is_file(), "missing {f}");
         }
         // the multiline prompt was JSON-escaped into the template (newline → \n, no raw newline in the set line)
         let tmpl = std::fs::read_to_string(out.join("chat_template.jinja")).unwrap();
-        assert!(tmpl.contains("You are Kirby.\\nBe direct."));
+        assert!(tmpl.contains("You are Kibble.\\nBe direct."));
         assert!(!tmpl.contains("{{SOUL_DEFAULT_SYSTEM}}"));
 
         // no [template] → no chat_template.jinja

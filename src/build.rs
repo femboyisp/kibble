@@ -309,7 +309,7 @@ pub async fn semantic_dedup_drop<E: crate::embed::Embedder>(
 }
 
 pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
-    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let cfg = load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let data_root = repo_root.join(&cfg.paths.data_root);
     let dataset_dir = repo_root.join(&cfg.paths.dataset_dir);
     // Local ingest pile. Prefer the neutral "raw/local"; fall back to the legacy "raw/me".
@@ -340,7 +340,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     for source in &cfg.source {
         match detect_type(&source.path, source.r#type.as_deref()) {
             SourceType::Dataset => {
-                // Resolve relative paths against repo_root so kirby.toml paths work.
+                // Resolve relative paths against repo_root so kibble.toml paths work.
                 let abs_path = {
                     let p = std::path::Path::new(&source.path);
                     if p.is_absolute() { source.path.clone() } else { repo_root.join(p).to_string_lossy().into_owned() }
@@ -359,7 +359,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
             SourceType::Codebase => {
                 let lower = source.path.to_lowercase();
                 let scan_dir = if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://") {
-                    let dest = repo_root.join(".kirby-cache").join(cache_slug(&source.path));
+                    let dest = repo_root.join(".kibble-cache").join(cache_slug(&source.path));
                     let cached = dest.exists();
                     clone_repo(&source.path, &dest, proxy.as_deref())
                         .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
@@ -418,7 +418,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                     let rel = path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
                     let text = match std::fs::read_to_string(&path) {
                         Ok(s) => s,
-                        Err(e) => { eprintln!("kirby: skipping {}: {e}", path.display()); continue; }
+                        Err(e) => { eprintln!("kibble: skipping {}: {e}", path.display()); continue; }
                     };
                     if text.trim().is_empty() { continue; }
                     let doc = crate::corpus::Document {
@@ -487,9 +487,9 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                     }
                     all_rows = kept;
                 }
-                Err(e) => eprintln!("kirby: semantic dedup skipped (embed failed): {e}"),
+                Err(e) => eprintln!("kibble: semantic dedup skipped (embed failed): {e}"),
             },
-            Err(e) => eprintln!("kirby: semantic dedup skipped (embed init failed): {e}"),
+            Err(e) => eprintln!("kibble: semantic dedup skipped (embed init failed): {e}"),
         }
     }
 
@@ -516,7 +516,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 inline_clusters = Some(outcome.clusters);
             }
             Ok(None) => {}
-            Err(e) => eprintln!("kirby: rebalance skipped: {e}"),
+            Err(e) => eprintln!("kibble: rebalance skipped: {e}"),
         }
     }
 
@@ -571,7 +571,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
         match crate::cluster::run_cluster(repo_root, None).await {
             Ok(Some(r)) => println!("Clustered {} rows into {} topics -> {}", r.sizes.iter().sum::<usize>(), r.k, cfg.cluster.out),
             Ok(None) => {}
-            Err(e) => eprintln!("kirby: clustering skipped: {e}"),
+            Err(e) => eprintln!("kibble: clustering skipped: {e}"),
         }
     }
 
@@ -762,7 +762,7 @@ mod tests {
     async fn run_build_folds_configured_dataset() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_ds_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_ds_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me/twitter")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
@@ -771,14 +771,14 @@ mod tests {
             "a sufficiently long tweet body here",
         )
         .unwrap();
-        // external dataset + kirby.toml pointing at it
+        // external dataset + kibble.toml pointing at it
         fs::write(
             root.join("ext.jsonl"),
             r#"{"id":"x","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"there and back again over the hill"}]}"#,
         )
         .unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n",
         )
         .unwrap();
@@ -805,7 +805,7 @@ mod tests {
     async fn run_build_counts_source_documents() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_docs_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_docs_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/catalog")).unwrap();
         // Two dataset rows from one [[source]] jsonl, no data/raw pile at all.
@@ -814,7 +814,7 @@ mod tests {
             "{\"id\":\"a\",\"messages\":[{\"role\":\"user\",\"content\":\"q1\"},{\"role\":\"assistant\",\"content\":\"a distinct first answer here\"}]}\n{\"id\":\"b\",\"messages\":[{\"role\":\"user\",\"content\":\"q2\"},{\"role\":\"assistant\",\"content\":\"a distinct second answer here\"}]}\n",
         ).unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n",
         ).unwrap();
 
@@ -831,7 +831,7 @@ mod tests {
     async fn run_build_writes_source_manifest() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_src_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_src_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/catalog")).unwrap();
         fs::write(
@@ -839,7 +839,7 @@ mod tests {
             r#"{"id":"x","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"there and back again over the hill"}]}"#,
         ).unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n",
         ).unwrap();
 
@@ -856,7 +856,7 @@ mod tests {
     async fn run_build_rebalance_failsoft_without_clusters() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_rb_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_rb_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/catalog")).unwrap();
         fs::write(
@@ -865,7 +865,7 @@ mod tests {
         ).unwrap();
         // rebalance enabled, but no clusters.json / no embed backend → fail-soft (0 drops)
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n[cluster]\nrebalance = true\n",
         ).unwrap();
 
@@ -883,7 +883,7 @@ mod tests {
     async fn run_build_preserves_code_in_dataset_when_flagged() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_dscode_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_dscode_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
@@ -893,7 +893,7 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"ds.jsonl\"\nname = \"code_ds\"\npreserve_code = true\n",
         )
         .unwrap();
@@ -914,10 +914,10 @@ mod tests {
     async fn run_build_errors_on_missing_blog_file() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_missblog_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_missblog_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
-        fs::write(root.join("kirby.toml"), "[[source]]\npath = \"nope.html\"\n").unwrap();
+        fs::write(root.join(crate::config::CONFIG_FILE), "[[source]]\npath = \"nope.html\"\n").unwrap();
         assert!(run_build(&root).await.is_err());
     }
 
@@ -925,14 +925,14 @@ mod tests {
     async fn run_build_folds_blog_html_file() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_blog_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_blog_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
         let html = "<html><body><article><h1>Post</h1><p>A saved blog paragraph long enough to comfortably clear the longform minimum and make a training row here today right now.</p></article></body></html>";
         fs::write(root.join("post.html"), html).unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"post.html\"\nname = \"saved\"\n",
         )
         .unwrap();
@@ -950,7 +950,7 @@ mod tests {
     async fn run_build_writes_outputs_and_cleans_content() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_it_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_it_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me/twitter")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
@@ -983,7 +983,7 @@ mod tests {
     async fn run_build_preserves_code_tokens_verbatim() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_code_tok_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_code_tok_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
@@ -992,7 +992,7 @@ mod tests {
         let body = "fn main() {\n    let p = \"$PATH\";\n    let u = \"https://example.com/x\";\n    let r = \"r/rust\";\n    println!(\"{p}{u}{r}\");\n}\n".repeat(2);
         fs::write(root.join("repo/src/conf.rs"), &body).unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"repo\"\ntype = \"codebase\"\nname = \"repo\"\n",
         )
         .unwrap();
@@ -1013,7 +1013,7 @@ mod tests {
     async fn run_build_folds_codebase_source() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_cb_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_cb_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
@@ -1024,7 +1024,7 @@ mod tests {
 ".repeat(2);
         fs::write(root.join("repo/src/main.rs"), &body).unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]
 path = \"repo\"
 type = \"codebase\"
@@ -1048,7 +1048,7 @@ name = \"repo\"
         use std::fs;
         use std::process::Command;
 
-        let root = std::env::temp_dir().join(format!("kirby_build_giturl_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_giturl_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
@@ -1068,10 +1068,10 @@ name = \"repo\"
         run(&["add", "."], &remote);
         run(&["commit", "-q", "-m", "init"], &remote);
 
-        // kirby.toml points the codebase source at the repo via a file:// URL
+        // kibble.toml points the codebase source at the repo via a file:// URL
         let url = format!("file://{}", remote.display());
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             format!("[[source]]\npath = \"{url}\"\ntype = \"codebase\"\nname = \"remote\"\n"),
         )
         .unwrap();
@@ -1079,7 +1079,7 @@ name = \"repo\"
         let stats = run_build(&root).await.unwrap();
         assert!(stats.sources.iter().any(|(n, _, _, _)| n == "remote"));
         // cache dir created
-        assert!(root.join(".kirby-cache").is_dir());
+        assert!(root.join(".kibble-cache").is_dir());
         let combined = ["data/datasets/unsloth/train.jsonl", "data/datasets/unsloth/valid.jsonl", "data/datasets/unsloth/test.jsonl"]
             .iter()
             .map(|p| fs::read_to_string(root.join(p)).unwrap_or_default())
@@ -1091,7 +1091,7 @@ name = \"repo\"
     async fn run_build_folds_files_source() {
         use super::run_build;
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_build_files_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_files_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
@@ -1100,7 +1100,7 @@ name = \"repo\"
         fs::write(root.join("notes/a.md"), body).unwrap();
         fs::write(root.join("notes/sub/b.txt"), body).unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n",
         )
         .unwrap();
@@ -1117,7 +1117,7 @@ name = \"repo\"
     #[tokio::test]
     async fn run_build_catalogs_files_source() {
         use super::run_build;
-        let root = std::env::temp_dir().join(format!("kirby_cat_files_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_cat_files_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/catalog")).unwrap();
         std::fs::create_dir_all(root.join("notes")).unwrap();
@@ -1125,7 +1125,7 @@ name = \"repo\"
             "# Alpha networking notes\n\nA reasonably long paragraph about TCP sockets, congestion \
              control, and how packets traverse a network so the row survives curation. More text \
              here to be safe about length thresholds during the build's curation stage.\n").unwrap();
-        std::fs::write(root.join("kirby.toml"),
+        std::fs::write(root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
 
         run_build(&root).await.unwrap();
@@ -1159,12 +1159,12 @@ name = \"repo\"
             }
         });
 
-        let root = std::env::temp_dir().join(format!("kirby_build_web_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_build_web_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/raw/me")).unwrap();
         fs::create_dir_all(root.join("data/catalog")).unwrap();
         fs::write(
-            root.join("kirby.toml"),
+            root.join(crate::config::CONFIG_FILE),
             format!("[[source]]\npath = \"http://127.0.0.1:{port}/\"\ntype = \"web\"\nname = \"blog\"\n"),
         )
         .unwrap();
@@ -1218,7 +1218,7 @@ name = \"repo\"
                 }).collect())
             }
         }
-        let dir = std::env::temp_dir().join(format!("kirby_semdedup_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_semdedup_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let texts = vec![
             "apple pie recipe".to_string(),       // idx 0  (first word "apple")
@@ -1291,7 +1291,7 @@ name = \"repo\"
 
     #[tokio::test]
     async fn run_build_drops_degenerate_rows() {
-        let root = std::env::temp_dir().join(format!("kirby_fdrop_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_fdrop_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data")).unwrap();
         let ds = root.join("data/ext.jsonl");
@@ -1301,7 +1301,7 @@ name = \"repo\"
             r#"{"messages":[{"role":"user","content":"q3"},{"role":"assistant","content":"short"}]}"#,
         ].join("\n");
         std::fs::write(&ds, lines).unwrap();
-        std::fs::write(root.join("kirby.toml"), format!("[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n[[source]]\npath=\"{}\"\nname=\"ext\"\n", ds.display())).unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), format!("[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n[[source]]\npath=\"{}\"\nname=\"ext\"\n", ds.display())).unwrap();
         let stats = run_build(&root).await.unwrap();
         assert!(stats.dropped_filtered >= 2, "empty + short rows must be filtered (got {})", stats.dropped_filtered);
         let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
@@ -1310,7 +1310,7 @@ name = \"repo\"
 
     #[tokio::test]
     async fn run_build_near_dedup_drops_paraphrases() {
-        let root = std::env::temp_dir().join(format!("kirby_nd_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_nd_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data")).unwrap();
         let ds = root.join("data/ext.jsonl");
@@ -1321,7 +1321,7 @@ name = \"repo\"
             r#"{"messages":[{"role":"user","content":"q3"},{"role":"assistant","content":"an entirely separate passage discussing astronomy galaxies and the expanding cosmos in detail"}]}"#,
         ].join("\n");
         std::fs::write(&ds, lines).unwrap();
-        std::fs::write(root.join("kirby.toml"), format!("[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n[curate]\nnear_dedup=true\nnear_dedup_threshold=0.6\n[[source]]\npath=\"{}\"\nname=\"ext\"\n", ds.display())).unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), format!("[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n[curate]\nnear_dedup=true\nnear_dedup_threshold=0.6\n[[source]]\npath=\"{}\"\nname=\"ext\"\n", ds.display())).unwrap();
         let stats = run_build(&root).await.unwrap();
         assert!(stats.dropped_near_duplicates >= 1, "paraphrase should be near-deduped (got {})", stats.dropped_near_duplicates);
         let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
@@ -1330,14 +1330,14 @@ name = \"repo\"
 
     #[tokio::test]
     async fn run_build_dedups_and_writes_stats() {
-        let root = std::env::temp_dir().join(format!("kirby_curbld_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_curbld_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/raw/local/docs")).unwrap();
         // two identical-content files (different doc_id) + one distinct → 1 dedup drop
         std::fs::write(root.join("data/raw/local/docs/a.txt"), "the quick brown fox jumps over the lazy dog repeatedly and clearly yes this sentence is definitely long enough to pass the minimum longform character threshold").unwrap();
         std::fs::write(root.join("data/raw/local/docs/b.txt"), "the quick brown fox jumps over the lazy dog repeatedly and clearly yes this sentence is definitely long enough to pass the minimum longform character threshold").unwrap();
         std::fs::write(root.join("data/raw/local/docs/c.txt"), "an entirely different sentence about something else altogether here and this one is also comfortably above the minimum longform character threshold too").unwrap();
-        std::fs::write(root.join("kirby.toml"), "[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "[paths]\ndata_root=\"data\"\ndataset_dir=\"data/ds\"\n").unwrap();
         let stats = run_build(&root).await.unwrap();
         assert!(stats.dropped_duplicates >= 1, "identical docs should dedup");
         let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/ds/stats.json")).unwrap()).unwrap();
@@ -1378,7 +1378,7 @@ name = \"repo\"
             ("d2".to_string(), Row { messages: vec![
                 Msg { role: "assistant".into(), content: "b1".into() }] }),
         ];
-        let tax = crate::catalog::load_taxonomy(std::path::Path::new("/nonexistent-kirby-tax"));
+        let tax = crate::catalog::load_taxonomy(std::path::Path::new("/nonexistent-kibble-tax"));
         let ov = crate::catalog::Overrides::default();
         let entries = synth_entries_from_rows(&rows, "ds", None, &tax, &ov);
         assert_eq!(entries.len(), 2, "one entry per distinct doc_id");
@@ -1393,13 +1393,13 @@ name = \"repo\"
     #[tokio::test]
     async fn run_build_catalogs_dataset_source() {
         use super::run_build;
-        let root = std::env::temp_dir().join(format!("kirby_cat_ds_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_cat_ds_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/catalog")).unwrap();
         std::fs::write(root.join("ext.jsonl"),
             "{\"id\":\"a\",\"messages\":[{\"role\":\"user\",\"content\":\"q1\"},{\"role\":\"assistant\",\"content\":\"a distinct first answer with enough words to survive curation here\"}]}\n\
              {\"id\":\"b\",\"messages\":[{\"role\":\"user\",\"content\":\"q2\"},{\"role\":\"assistant\",\"content\":\"a distinct second answer with enough words to survive curation here\"}]}\n").unwrap();
-        std::fs::write(root.join("kirby.toml"),
+        std::fs::write(root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"ext.jsonl\"\nname = \"ext\"\nsystem_prompt = \"SYS\"\n").unwrap();
 
         run_build(&root).await.unwrap();
@@ -1413,13 +1413,13 @@ name = \"repo\"
     #[tokio::test]
     async fn run_build_codebase_role_default_and_override() {
         use super::run_build;
-        let root = std::env::temp_dir().join(format!("kirby_cat_code_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_cat_code_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/catalog")).unwrap();
         std::fs::create_dir_all(root.join("srcpile")).unwrap();
         std::fs::write(root.join("srcpile/lib.rs"),
             "pub fn add(a: i32, b: i32) -> i32 { a + b } // a small but real code file with enough text\n").unwrap();
-        std::fs::write(root.join("kirby.toml"),
+        std::fs::write(root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"srcpile\"\ntype = \"codebase\"\nname = \"mycode\"\n").unwrap();
 
         run_build(&root).await.unwrap();
@@ -1441,7 +1441,7 @@ name = \"repo\"
     #[tokio::test]
     async fn catalog_count_matches_total_in_controlled_build() {
         use super::run_build;
-        let root = std::env::temp_dir().join(format!("kirby_cat_count_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_cat_count_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/catalog")).unwrap();
         // One files source, distinct docs, each with enough text to yield >=1 row and no id collision.
@@ -1452,7 +1452,7 @@ name = \"repo\"
         std::fs::write(root.join("notes/two.md"),
             "Second doc about TCP networking sockets, covering the three-way handshake, congestion \
              windows, and retransmission timers, with sufficient descriptive text to survive curation cleanly.\n").unwrap();
-        std::fs::write(root.join("kirby.toml"), "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
 
         let stats = run_build(&root).await.unwrap();
         let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
@@ -1465,13 +1465,13 @@ name = \"repo\"
     #[tokio::test]
     async fn classify_disabled_leaves_catalog_byte_identical() {
         use super::run_build;
-        let root = std::env::temp_dir().join(format!("kirby_classify_off_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_classify_off_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/catalog")).unwrap();
         std::fs::create_dir_all(root.join("notes")).unwrap();
         std::fs::write(root.join("notes/a.md"),
             "A paragraph long enough to survive curation about networking, sockets, and packets on a busy link with plenty of words here.\n").unwrap();
-        std::fs::write(root.join("kirby.toml"),
+        std::fs::write(root.join(crate::config::CONFIG_FILE),
             "[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
         run_build(&root).await.unwrap();
         let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();
@@ -1483,14 +1483,14 @@ name = \"repo\"
     #[tokio::test]
     async fn classify_failsoft_without_embed_backend() {
         use super::run_build;
-        let root = std::env::temp_dir().join(format!("kirby_classify_failsoft_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_classify_failsoft_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/catalog")).unwrap();
         std::fs::create_dir_all(root.join("notes")).unwrap();
         std::fs::write(root.join("notes/a.md"),
             "A paragraph long enough to survive curation about networking, sockets, and packets on a busy link with plenty of words here.\n").unwrap();
         // classify enabled but no embed backend ([understand.embed].base_url empty) → fail-soft.
-        std::fs::write(root.join("kirby.toml"),
+        std::fs::write(root.join(crate::config::CONFIG_FILE),
             "[classify]\nenabled = true\n[[source]]\npath = \"notes\"\ntype = \"files\"\nname = \"notes\"\n").unwrap();
         run_build(&root).await.unwrap();   // must not panic / error
         let cat = std::fs::read_to_string(root.join("data/catalog/documents.jsonl")).unwrap();

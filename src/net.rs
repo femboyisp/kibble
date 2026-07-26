@@ -144,8 +144,8 @@ mod tests {
 
     #[test]
     fn builds_client_ua_with_and_without_proxy() {
-        assert!(build_client_ua(None, "kirby-crawler/1.0").is_ok());
-        assert!(build_client_ua(Some("socks5://127.0.0.1:9050"), "kirby-crawler/1.0").is_ok());
+        assert!(build_client_ua(None, "kibble-crawler/1.0").is_ok());
+        assert!(build_client_ua(Some("socks5://127.0.0.1:9050"), "kibble-crawler/1.0").is_ok());
     }
 
     #[test]

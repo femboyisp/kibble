@@ -55,7 +55,7 @@ pub async fn semantic_ranks<E: Embedder>(
 fn load_index(dir: &Path) -> io::Result<(Vec<Chunk>, Bm25Index, serde_json::Value)> {
     let chunks_path = dir.join("chunks.jsonl");
     if !chunks_path.is_file() {
-        return Err(io::Error::other("no index found — run `kirby index` first"));
+        return Err(io::Error::other("no index found — run `kibble index` first"));
     }
     let mut chunks = Vec::new();
     for line in std::fs::read_to_string(&chunks_path)?.lines() {
@@ -65,7 +65,7 @@ fn load_index(dir: &Path) -> io::Result<(Vec<Chunk>, Bm25Index, serde_json::Valu
         chunks.push(serde_json::from_str::<Chunk>(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?);
     }
     if chunks.is_empty() {
-        return Err(io::Error::other("index is empty — run `kirby index` first"));
+        return Err(io::Error::other("index is empty — run `kibble index` first"));
     }
     let bm25: Bm25Index = serde_json::from_str(&std::fs::read_to_string(dir.join("bm25.json"))?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -76,7 +76,7 @@ fn load_index(dir: &Path) -> io::Result<(Vec<Chunk>, Bm25Index, serde_json::Valu
 
 /// Search the index: BM25 + (optional) semantic, fused by RRF → top-`k` hits.
 pub async fn search(repo_root: &Path, query: &str, k: usize) -> io::Result<Vec<Hit>> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let dir = repo_root.join(&cfg.index.dir);
     // load_index does synchronous fs reads + per-line JSON parse (seconds on a large
     // index); run it on the blocking pool so we don't freeze the caller's async task (#64).
@@ -95,7 +95,7 @@ pub async fn search(repo_root: &Path, query: &str, k: usize) -> io::Result<Vec<H
     let embed = &cfg.understand.embed;
     if has_vectors && !embed.base_url.is_empty() {
         if meta_model != embed.model {
-            eprintln!("kirby: index model '{meta_model}' != configured '{}' — lexical only", embed.model);
+            eprintln!("kibble: index model '{meta_model}' != configured '{}' — lexical only", embed.model);
         } else {
             match crate::embed::EndpointEmbedder::new(embed, cfg.network.proxy.as_deref()) {
                 Ok(e) => {
@@ -103,10 +103,10 @@ pub async fn search(repo_root: &Path, query: &str, k: usize) -> io::Result<Vec<H
                     let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
                     match semantic_ranks(&e, &store, &embed.model, query, &texts, embed.batch_size).await {
                         Ok(sem) => rankings.push(sem),
-                        Err(err) => eprintln!("kirby: semantic search skipped (embed failed): {err}"),
+                        Err(err) => eprintln!("kibble: semantic search skipped (embed failed): {err}"),
                     }
                 }
-                Err(err) => eprintln!("kirby: semantic search skipped (embed init failed): {err}"),
+                Err(err) => eprintln!("kibble: semantic search skipped (embed init failed): {err}"),
             }
         }
     }
@@ -131,7 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn semantic_ranks_orders_by_similarity() {
-        let dir = std::env::temp_dir().join(format!("kirby_ret_sem_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ret_sem_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let e = StubEmbedder::new();
         // query text equals chunk 1 exactly → identical vector → cosine 1.0 → rank 0.
@@ -143,12 +143,12 @@ mod tests {
 
     #[tokio::test]
     async fn search_lexical_only_finds_planted_chunk() {
-        let dir = std::env::temp_dir().join(format!("kirby_ret_search_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ret_search_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data/notes")).unwrap();
         std::fs::write(dir.join("data/notes/fox.md"), "the quick brown fox jumps over").unwrap();
         std::fs::write(dir.join("data/notes/dog.md"), "a sleepy dog lies in the sun").unwrap();
-        std::fs::write(dir.join("kirby.toml"),
+        std::fs::write(dir.join(crate::config::CONFIG_FILE),
             "[index]\nsources=[\"data/notes\"]\nchunk_chars=1000\n[understand.embed]\nbase_url=\"\"\n").unwrap();
         crate::index::build_index(&dir, None).await.unwrap();
 
@@ -160,10 +160,10 @@ mod tests {
 
     #[tokio::test]
     async fn search_errors_without_index() {
-        let dir = std::env::temp_dir().join(format!("kirby_ret_noidx_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ret_noidx_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("kirby.toml"), "[index]\n").unwrap();
+        std::fs::write(dir.join(crate::config::CONFIG_FILE), "[index]\n").unwrap();
         assert!(search(&dir, "anything", 5).await.is_err());
         std::fs::remove_dir_all(&dir).ok();
     }

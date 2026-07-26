@@ -1,15 +1,15 @@
 use clap::{Parser, Subcommand};
-use kirby::{
+use kibble::{
     ask, bench, build, caps, clean, cluster, config, crawl, dotenv, eval, extract,
     fetch, index, ingest, mcp, pack, retrieve, serve, soul, train, tune,
 };
 
 #[derive(Parser)]
 #[command(
-    name = "kirby",
+    name = "kibble",
     version,
-    about = "consume anything, gain its powers — a fast ingestion & dataset toolkit",
-    before_help = "  (っ◔◡◔)づ  ⭐ kirby ⭐  — inhale · copy · cook"
+    about = "chew through any source into clean datasets — a fast ingestion, RAG & fine-tuning toolkit",
+    before_help = "  U・ᴥ・U  🦴 kibble 🦴 — fetch · chew · digest"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -22,7 +22,7 @@ enum Command {
     Clean,
     /// Build the training-dataset JSONL from ingested raw docs.
     Build,
-    /// Pack the build output into a Kaggle dataset bundle (reads [pack] in kirby.toml).
+    /// Pack the build output into a Kaggle dataset bundle (reads [pack] in kibble.toml).
     Pack,
     /// Grade the built dataset's quality (SFT readiness + dedup/leakage/length/balance/diversity).
     Eval {
@@ -36,7 +36,7 @@ enum Command {
         #[arg(value_enum)]
         source: IngestSource,
     },
-    /// Run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIRBY_API_TOKEN.
+    /// Run the ingest HTTP API (POST /ingest, GET /jobs/{id}); needs KIBBLE_API_TOKEN.
     Serve,
     /// Fetch a URL (http file/dir, HuggingFace dataset, git, archive) into the ingest tree.
     Fetch {
@@ -82,7 +82,7 @@ enum Command {
         #[command(subcommand)]
         action: SoulAction,
     },
-    /// Run an MCP (Model Context Protocol) server over stdio, exposing KIRBY's tools.
+    /// Run an MCP (Model Context Protocol) server over stdio, exposing KIBBLE's tools.
     Mcp,
     /// Crawl a website (BFS, same-host, markdown) into the ingest tree for `build`.
     Crawl {
@@ -152,7 +152,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Generate the training sprint curriculum + config.yaml from the built dataset ([tune] in kirby.toml).
+    /// Generate the training sprint curriculum + config.yaml from the built dataset ([tune] in kibble.toml).
     Tune,
     /// Run the configured [train].command against the tune package (see docs/TRAIN.md).
     Train {
@@ -213,7 +213,7 @@ enum IngestSource {
     Textfiles,
 }
 
-/// Turn a command's `Err` into a clean `kirby: <msg>` on stderr + exit code 1,
+/// Turn a command's `Err` into a clean `kibble: <msg>` on stderr + exit code 1,
 /// instead of the Rust panic (`.expect` → exit 101 + backtrace) that external
 /// callers can't parse. See issue #60.
 trait OrExit<T> {
@@ -222,7 +222,7 @@ trait OrExit<T> {
 impl<T, E: std::fmt::Display> OrExit<T> for Result<T, E> {
     fn or_exit(self) -> T {
         self.unwrap_or_else(|e| {
-            eprintln!("kirby: {e}");
+            eprintln!("kibble: {e}");
             std::process::exit(1);
         })
     }
@@ -282,7 +282,7 @@ async fn main() {
         }
         Command::Caps { action } => {
             let repo_root = std::path::Path::new(".");
-            let cfg = config::load_config(&repo_root.join("kirby.toml"));
+            let cfg = config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
             match action {
                 CapsAction::Install { src, force, project } => {
                     let names = caps::install_source(repo_root, &cfg, &src, force, project, false)
@@ -404,7 +404,7 @@ async fn main() {
         }
         Command::Train { dry_run, extra } => {
             if let Err(e) = train::run_train(std::path::Path::new("."), dry_run, &extra) {
-                eprintln!("kirby: {e}");
+                eprintln!("kibble: {e}");
                 std::process::exit(1);
             }
         }

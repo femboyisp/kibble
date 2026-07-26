@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn copies_and_cleans_textfiles() {
         use super::ingest_textfiles;
-        let dir = std::env::temp_dir().join("kirby_tf_test");
+        let dir = std::env::temp_dir().join("kibble_tf_test");
         let _ = std::fs::remove_dir_all(&dir);
         let src = dir.join("src");
         let out = dir.join("out");
@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn parses_and_cleans_tweets() {
-        let dir = std::env::temp_dir().join("kirby_tw_test");
+        let dir = std::env::temp_dir().join("kibble_tw_test");
         let _ = fs::remove_dir_all(&dir);
         let archive = dir.join("archive");
         let out = dir.join("out");

@@ -221,7 +221,7 @@ pub async fn run_crawl(
     repo_root: &Path, seed: &str, depth: Option<usize>, max_pages: Option<usize>,
     out: Option<String>, all_hosts: bool,
 ) -> std::io::Result<CrawlStats> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml")).crawl;
+    let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE)).crawl;
     let max_depth = depth.unwrap_or(cfg.max_depth);
     let max_pages = max_pages.unwrap_or(cfg.max_pages);
     let same_host = cfg.same_host && !all_hosts;
@@ -321,11 +321,11 @@ mod tests {
 
     #[tokio::test]
     async fn run_crawl_bfs_writes_markdown() {
-        let root = std::env::temp_dir().join(format!("kirby_crawl_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_crawl_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let base = mock_site(8); // robots + /, /a, /b (+ retries headroom)
-        std::fs::write(root.join("kirby.toml"),
+        std::fs::write(root.join(crate::config::CONFIG_FILE),
             "[crawl]\ndelay_ms=0\nallow_hosts=[\"127.0.0.1\"]\nout=\"data/ingest\"\n").unwrap();
         let stats = run_crawl(&root, &base, Some(3), Some(20), None, false).await.unwrap();
         // home + /a + /b = 3 pages; /private blocked by robots, ext skipped (same-host)
@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn robots_parse_and_allow() {
         let txt = "User-agent: *\nDisallow: /private\nDisallow: /tmp\n";
-        let d = parse_robots(txt, "kirby-crawler");
+        let d = parse_robots(txt, "kibble-crawler");
         assert!(d.contains(&"/private".to_string()));
         assert!(!robots_allows(&d, "/private/x"));
         assert!(robots_allows(&d, "/ok"));

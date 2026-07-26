@@ -55,7 +55,7 @@ fn walk_text_files(root: &Path, repo_root: &Path, out: &mut Vec<IndexDoc>) {
                     out.push(IndexDoc { doc_id: source.clone(), source, title, text });
                 }
                 Ok(_) => {}
-                Err(e) => eprintln!("kirby: skipping {} ({e})", path.display()),
+                Err(e) => eprintln!("kibble: skipping {} ({e})", path.display()),
             }
         }
     }
@@ -117,7 +117,7 @@ pub fn chunk_docs(docs: &[IndexDoc], chunk_chars: usize) -> Vec<Chunk> {
 /// configured; otherwise builds a lexical-only index. Writes `chunks.jsonl`,
 /// `bm25.json`, and `meta.json` under `[index].dir`. Returns the chunk count.
 pub async fn build_index(repo_root: &Path, explicit: Option<&Path>) -> std::io::Result<usize> {
-    let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let docs = load_docs(repo_root, &cfg.index, explicit);
     let chunks = chunk_docs(&docs, cfg.index.chunk_chars);
 
@@ -126,9 +126,9 @@ pub async fn build_index(repo_root: &Path, explicit: Option<&Path>) -> std::io::
     let mut has_vectors = false;
     let mut dim = 0usize;
     if chunks.is_empty() {
-        eprintln!("kirby: no documents found to index");
+        eprintln!("kibble: no documents found to index");
     } else if embed.base_url.is_empty() {
-        eprintln!("kirby: no embed backend configured — building lexical-only index");
+        eprintln!("kibble: no embed backend configured — building lexical-only index");
     } else {
         let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
         let store = repo_root.join(&embed.store);
@@ -138,9 +138,9 @@ pub async fn build_index(repo_root: &Path, explicit: Option<&Path>) -> std::io::
                     has_vectors = true;
                     dim = vecs.first().map(|v| v.len()).unwrap_or(0);
                 }
-                Err(err) => eprintln!("kirby: index embeddings skipped (embed failed): {err}"),
+                Err(err) => eprintln!("kibble: index embeddings skipped (embed failed): {err}"),
             },
-            Err(err) => eprintln!("kirby: index embeddings skipped (embed init failed): {err}"),
+            Err(err) => eprintln!("kibble: index embeddings skipped (embed init failed): {err}"),
         }
     }
 
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn load_and_chunk_a_dir() {
-        let dir = std::env::temp_dir().join(format!("kirby_idx_load_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_idx_load_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data/notes")).unwrap();
         std::fs::write(dir.join("data/notes/a.md"), "hello world one two three").unwrap();
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn explicit_path_overrides_sources() {
-        let dir = std::env::temp_dir().join(format!("kirby_idx_explicit_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_idx_explicit_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("other")).unwrap();
         std::fs::write(dir.join("other/x.md"), "explicit content").unwrap();
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn raw_source_gives_unique_chunk_ids_and_provenance() {
-        let dir = std::env::temp_dir().join(format!("kirby_idx_raw_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_idx_raw_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data/raw/hacking")).unwrap();
         std::fs::write(dir.join("data/raw/hacking/alpha.txt"), "first raw document about alpha").unwrap();
@@ -230,13 +230,13 @@ mod tests {
 
     #[tokio::test]
     async fn build_index_lexical_only_writes_files() {
-        let dir = std::env::temp_dir().join(format!("kirby_idx_build_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_idx_build_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data/notes")).unwrap();
         std::fs::write(dir.join("data/notes/a.md"), "the quick brown fox jumps").unwrap();
-        // kirby.toml with sources=data/notes and NO embed backend → lexical-only
+        // kibble.toml with sources=data/notes and NO embed backend → lexical-only
         std::fs::write(
-            dir.join("kirby.toml"),
+            dir.join(crate::config::CONFIG_FILE),
             "[index]\nsources=[\"data/notes\"]\nchunk_chars=1000\n[understand.embed]\nbase_url=\"\"\n",
         ).unwrap();
 

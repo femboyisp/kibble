@@ -10,7 +10,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use crate::config::{KirbyConfig, load_config};
+use crate::config::{KibbleConfig, load_config};
 use crate::net::{build_client, resolve_proxy, url_is_allowed};
 
 #[derive(Serialize, Clone)]
@@ -30,7 +30,7 @@ pub struct Job {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub cfg: Arc<KirbyConfig>,
+    pub cfg: Arc<KibbleConfig>,
     pub client: reqwest::Client,
     pub repo_root: PathBuf,
     pub jobs: Arc<Mutex<HashMap<u64, Job>>>,
@@ -99,7 +99,7 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub fn state_from_config(repo_root: &std::path::Path, token: String) -> std::io::Result<AppState> {
-    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let cfg = load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let proxy = resolve_proxy(cfg.network.proxy.as_deref(), |k| std::env::var(k).ok());
     let client = build_client(proxy.as_deref())
         .map_err(|e| std::io::Error::other(format!("http client: {e}")))?;
@@ -116,32 +116,32 @@ pub fn state_from_config(repo_root: &std::path::Path, token: String) -> std::io:
 }
 
 pub async fn run_serve(repo_root: &std::path::Path) -> std::io::Result<()> {
-    let token = std::env::var("KIRBY_API_TOKEN").unwrap_or_default();
+    let token = std::env::var("KIBBLE_API_TOKEN").unwrap_or_default();
     if token.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "KIRBY_API_TOKEN must be set (refusing to start an unauthenticated daemon)",
+            "KIBBLE_API_TOKEN must be set (refusing to start an unauthenticated daemon)",
         ));
     }
-    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let cfg = load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let bind = cfg.serve.bind.clone();
     let state = state_from_config(repo_root, token)?;
     let router = build_router(state);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    println!("⭐ kirby serve — Warp Star ready on {bind}");
+    println!("⭐ kibble serve — Warp Star ready on {bind}");
     axum::serve(listener, router).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::KirbyConfig;
+    use crate::config::KibbleConfig;
     use std::sync::{Arc, Mutex};
     use std::sync::atomic::AtomicU64;
 
     fn test_state(repo_root: std::path::PathBuf, allow: Vec<String>) -> AppState {
         AppState {
-            cfg: Arc::new(KirbyConfig::default()),
+            cfg: Arc::new(KibbleConfig::default()),
             client: crate::net::build_client(None).unwrap(),
             repo_root,
             jobs: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -221,7 +221,7 @@ mod tests {
             }
         });
 
-        let root = std::env::temp_dir().join(format!("kirby_serve_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_serve_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let state = test_state(root.clone(), vec!["127.0.0.1".to_string()]);

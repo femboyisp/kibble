@@ -40,11 +40,11 @@ pub fn zip_dir(src_dir: &Path, zip_path: &Path) -> std::io::Result<()> {
 }
 
 pub fn run_pack(repo_root: &Path) -> std::io::Result<()> {
-    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let cfg = load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let pack = cfg.pack.ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "no [pack] table in kirby.toml — see the Kaggle runbook",
+            "no [pack] table in kibble.toml — see the Kaggle runbook",
         )
     })?;
     let bundle = stage_bundle(repo_root, &cfg.paths, &pack)?;
@@ -90,7 +90,7 @@ pub fn stage_bundle(
         if !src.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("missing split {} — run `kirby build` first", src.display()),
+                format!("missing split {} — run `kibble build` first", src.display()),
             ));
         }
         std::fs::copy(&src, bundle.join("full").join(format!("{split}.jsonl")))?;
@@ -113,7 +113,7 @@ pub fn stage_bundle(
     }
 
     // README.
-    let readme = pack.readme.clone().unwrap_or_else(|| "KIRBY dataset bundle.".to_string());
+    let readme = pack.readme.clone().unwrap_or_else(|| "KIBBLE dataset bundle.".to_string());
     std::fs::write(bundle.join("README.txt"), readme)?;
 
     // dataset-metadata.json (sibling of the bundle dir).
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn stages_bundle_with_splits_includes_and_metadata() {
-        let root = std::env::temp_dir().join(format!("kirby_pack_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_pack_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/datasets/unsloth")).unwrap();
         fs::write(root.join("data/datasets/unsloth/train.jsonl"), "{\"x\":1}\n").unwrap();
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn errors_on_missing_split() {
-        let root = std::env::temp_dir().join(format!("kirby_pack_miss_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_pack_miss_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/datasets/unsloth")).unwrap();
         let pack = PackConfig {
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn zip_dir_creates_archive_with_entries() {
         use std::fs;
-        let root = std::env::temp_dir().join(format!("kirby_zip_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_zip_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let src = root.join("bundle");
         fs::create_dir_all(src.join("full")).unwrap();
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn errors_on_missing_include() {
-        let root = std::env::temp_dir().join(format!("kirby_pack_inc_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_pack_inc_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/datasets/unsloth")).unwrap();
         fs::write(root.join("data/datasets/unsloth/train.jsonl"), "{}\n").unwrap();

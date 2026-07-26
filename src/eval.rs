@@ -209,7 +209,7 @@ pub async fn semantic_rates<E: crate::embed::Embedder>(
 }
 
 pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<QualityReport> {
-    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let cfg = load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let eval: EvalConfig = cfg.eval.unwrap_or_default();
     if eval.method != "sft" {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
@@ -294,12 +294,12 @@ pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<Qualit
                     (Some(nd), Some(nl))
                 }
                 Err(e) => {
-                    eprintln!("kirby: semantic eval skipped (embed failed): {e}");
+                    eprintln!("kibble: semantic eval skipped (embed failed): {e}");
                     (None, None)
                 }
             },
             Err(e) => {
-                eprintln!("kirby: semantic eval skipped (embed init failed): {e}");
+                eprintln!("kibble: semantic eval skipped (embed init failed): {e}");
                 (None, None)
             }
         }
@@ -323,7 +323,7 @@ pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<Qualit
                             Ok(vecs) => {
                                 if vecs.is_empty() || cr.centroids[0].len() != vecs[0].len() {
                                     if !vecs.is_empty() {
-                                        eprintln!("kirby: topic-balance skipped — centroid dim {} != embedding dim {}", cr.centroids[0].len(), vecs[0].len());
+                                        eprintln!("kibble: topic-balance skipped — centroid dim {} != embedding dim {}", cr.centroids[0].len(), vecs[0].len());
                                     }
                                     (None, None)
                                 } else {
@@ -345,9 +345,9 @@ pub async fn run_eval(repo_root: &Path, _strict: bool) -> std::io::Result<Qualit
                                     (Some(mts), Some(dist))
                                 }
                             }
-                            Err(e) => { eprintln!("kirby: topic-balance skipped (embed failed): {e}"); (None, None) }
+                            Err(e) => { eprintln!("kibble: topic-balance skipped (embed failed): {e}"); (None, None) }
                         },
-                        Err(e) => { eprintln!("kirby: topic-balance skipped (embed init failed): {e}"); (None, None) }
+                        Err(e) => { eprintln!("kibble: topic-balance skipped (embed init failed): {e}"); (None, None) }
                     }
                 }
                 None => (None, None),
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn q_parse_split_counts_valid_and_malformed() {
-        let dir = std::env::temp_dir().join(format!("kirby_ps_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ps_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("train.jsonl");
         let lines = [
@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn q_max_source_share() {
-        let dir = std::env::temp_dir().join(format!("kirby_bal_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_bal_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let sp = dir.join("stats.json");
         std::fs::write(&sp, r#"{"sources":{"big":{"train":60,"valid":10,"test":10},"small":{"train":10,"valid":5,"test":5}}}"#).unwrap();
@@ -520,7 +520,7 @@ mod tests {
                 }).collect())
             }
         }
-        let dir = std::env::temp_dir().join(format!("kirby_semeval_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_semeval_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let train = vec!["apple pie".to_string(), "banana bread".to_string()];
         let held = vec!["apple orchard".to_string(), "cherry cake".to_string()]; // "apple" leaks
@@ -532,7 +532,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_eval_near_dup_flags_leakage() {
-        let base = std::env::temp_dir().join(format!("kirby_neval_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_neval_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let ds = base.join("data/datasets/unsloth");
         std::fs::create_dir_all(&ds).unwrap();
@@ -543,7 +543,7 @@ mod tests {
         write_split(&ds, "train.jsonl", &tr);
         write_split(&ds, "valid.jsonl", &[("qy","the quick brown fox jumps over the lazy dog in the meadow at dusk each and every morning")]); // near-paraphrase of qx
         write_split(&ds, "test.jsonl", &[]);
-        std::fs::write(base.join("kirby.toml"),
+        std::fs::write(base.join(crate::config::CONFIG_FILE),
             "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n[eval]\nnear_dup=true\n[eval.thresholds]\nnear_dup_threshold=0.6\n").unwrap();
 
         let rep = run_eval(&base, false).await.unwrap();
@@ -551,14 +551,14 @@ mod tests {
         assert!(!rep.overall, "near-leakage (max 0.0) should FAIL");
 
         // near_dup off → fields absent, and this dataset (exact-clean) PASSes near-dup-wise
-        std::fs::write(base.join("kirby.toml"), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
+        std::fs::write(base.join(crate::config::CONFIG_FILE), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
         let rep2 = run_eval(&base, false).await.unwrap();
         assert!(rep2.near_leakage_rate.is_none());
     }
 
     #[tokio::test]
     async fn q_run_eval_passes_clean_fails_leaky() {
-        let base = std::env::temp_dir().join(format!("kirby_re_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_re_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let ds = base.join("data/datasets/unsloth");
         std::fs::create_dir_all(&ds).unwrap();
@@ -575,7 +575,7 @@ mod tests {
         write_split(&ds, "train.jsonl", &tr);
         write_split(&ds, "valid.jsonl", &[("a fresh held-out question here","a fresh held out answer alpha beta gamma delta epsilon")]);
         write_split(&ds, "test.jsonl", &[]);
-        std::fs::write(base.join("kirby.toml"), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
+        std::fs::write(base.join(crate::config::CONFIG_FILE), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
 
         let rep = run_eval(&base, false).await.unwrap();
         assert!(rep.overall, "clean dataset should PASS (score {})", rep.quality_score);
@@ -590,7 +590,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_eval_semantic_failsoft_on_unreachable_endpoint() {
-        let base = std::env::temp_dir().join(format!("kirby_semfs_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_semfs_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let ds = base.join("data/datasets/unsloth");
         std::fs::create_dir_all(&ds).unwrap();
@@ -598,7 +598,7 @@ mod tests {
         write_split(&ds, "valid.jsonl", &[("q2", "a fresh held-out answer")]);
         write_split(&ds, "test.jsonl", &[]);
         std::fs::write(
-            base.join("kirby.toml"),
+            base.join(crate::config::CONFIG_FILE),
             "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n[eval]\nsemantic=true\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n",
         )
         .unwrap();
@@ -613,7 +613,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_eval_topic_balance_absent_without_clusters_json() {
-        let base = std::env::temp_dir().join(format!("kirby_tbfs_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("kibble_tbfs_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let ds = base.join("data/datasets/unsloth");
         std::fs::create_dir_all(&ds).unwrap();
@@ -623,7 +623,7 @@ mod tests {
         // base_url is set (non-empty) but there is NO data/clusters.json → the
         // clusters-file guard short-circuits before any network call.
         std::fs::write(
-            base.join("kirby.toml"),
+            base.join(crate::config::CONFIG_FILE),
             "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n[understand.embed]\nbase_url=\"http://127.0.0.1:1/v1\"\n",
         ).unwrap();
 

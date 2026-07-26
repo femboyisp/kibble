@@ -37,12 +37,12 @@ async fn call_tool(repo_root: &Path, name: &str, args: &Value) -> Result<String,
             serde_json::to_string_pretty(&m).map_err(|e| e.to_string())
         }
         "caps_list" => {
-            let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+            let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
             let root = crate::caps::caps_root(&cfg.caps, if b("project") { Some(repo_root) } else { None });
             serde_json::to_string_pretty(&crate::caps::list(&root)).map_err(|e| e.to_string())
         }
         "caps_install" => {
-            let cfg = crate::config::load_config(&repo_root.join("kirby.toml"));
+            let cfg = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
             let src = s("src").ok_or_else(|| "missing 'src'".to_string())?;
             let names = crate::caps::install_source(repo_root, &cfg, src, b("force"), b("project"), false)
                 .await.map_err(|e| e.to_string())?;
@@ -66,7 +66,7 @@ pub async fn handle_message(repo_root: &Path, msg: &Value) -> Option<Value> {
             Some(json!({"jsonrpc":"2.0","id":id,"result":{
                 "protocolVersion": pv,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name":"kirby","version": env!("CARGO_PKG_VERSION")}
+                "serverInfo": {"name":"kibble","version": env!("CARGO_PKG_VERSION")}
             }}))
         }
         "ping" => Some(json!({"jsonrpc":"2.0","id":id,"result":{}})),
@@ -117,7 +117,7 @@ mod tests {
     async fn initialize_and_toolslist_and_ping() {
         let root = Path::new(".");
         let init = handle_message(root, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).await.unwrap();
-        assert_eq!(init["result"]["serverInfo"]["name"], "kirby");
+        assert_eq!(init["result"]["serverInfo"]["name"], "kibble");
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");   // echoed
         assert!(init["result"]["capabilities"]["tools"].is_object());
 
@@ -148,7 +148,7 @@ mod tests {
     #[tokio::test]
     async fn call_eval_and_caps_list() {
         // temp repo with a minimal built dataset
-        let root = std::env::temp_dir().join(format!("kirby_mcp_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_mcp_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let ds = root.join("data/datasets/unsloth");
         std::fs::create_dir_all(&ds).unwrap();
@@ -157,7 +157,7 @@ mod tests {
         std::fs::write(ds.join("train.jsonl"), train).unwrap();
         std::fs::write(ds.join("valid.jsonl"), row("held","a fresh held out answer alpha beta gamma delta epsilon")).unwrap();
         std::fs::write(ds.join("test.jsonl"), "").unwrap();
-        std::fs::write(root.join("kirby.toml"), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
+        std::fs::write(root.join(crate::config::CONFIG_FILE), "[paths]\ndataset_dir=\"data/datasets/unsloth\"\n").unwrap();
 
         // eval tool → content has a quality report, not an error
         let ev = handle_message(&root, &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"eval","arguments":{}}})).await.unwrap();

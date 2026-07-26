@@ -1,6 +1,9 @@
 use serde::Deserialize;
 use std::path::Path;
 
+/// The config file kibble reads from the working directory.
+pub const CONFIG_FILE: &str = "kibble.toml";
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct SourceConfig {
     pub path: String,
@@ -297,7 +300,7 @@ impl Default for ExtractConfig {
     }
 }
 
-fn default_caps_root() -> String { "~/.kirby/caps".to_string() }
+fn default_caps_root() -> String { "~/.kibble/caps".to_string() }
 fn default_caps_max_bytes() -> u64 { 524_288_000 }
 
 #[derive(Debug, Deserialize)]
@@ -375,7 +378,7 @@ impl Default for PathsConfig {
 fn d_crawl_pages() -> usize { 50 }
 fn d_crawl_depth() -> usize { 2 }
 fn d_crawl_delay() -> u64 { 200 }
-fn d_crawl_ua() -> String { "kirby-crawler".to_string() }
+fn d_crawl_ua() -> String { "kibble-crawler".to_string() }
 fn d_crawl_bytes() -> u64 { 2_000_000 }
 fn d_crawl_out() -> String { "data/ingest".to_string() }
 
@@ -469,7 +472,7 @@ pub struct BenchConfig {
     #[serde(default)] pub search: Option<BenchSearchConfig>,
 }
 
-fn d_ask_model() -> String { "kirby-style".into() }
+fn d_ask_model() -> String { "kibble-style".into() }
 fn d_ask_temp() -> f64 { 0.2 }
 fn d_ask_max_tokens() -> usize { 1024 }
 fn d_ask_top_p() -> f64 { 0.95 }
@@ -576,7 +579,7 @@ impl Default for ClusterConfig {
 }
 
 #[derive(Debug, Deserialize, Default)]
-pub struct KirbyConfig {
+pub struct KibbleConfig {
     #[serde(default)]
     pub source: Vec<SourceConfig>,
     #[serde(default)]
@@ -692,7 +695,7 @@ pub fn detect_type(path: &str, explicit: Option<&str>) -> SourceType {
     SourceType::Files
 }
 
-pub fn load_config(path: &Path) -> KirbyConfig {
+pub fn load_config(path: &Path) -> KibbleConfig {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| toml::from_str(&s).ok())
@@ -730,7 +733,7 @@ mod tests {
             [network]
             proxy = "socks5://127.0.0.1:9050"
         "#;
-        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        let cfg: KibbleConfig = toml::from_str(toml).unwrap();
         assert_eq!(cfg.source.len(), 2);
         assert_eq!(cfg.source[0].source_name(), "mythos");
         assert_eq!(cfg.source[0].max_rows, Some(5));
@@ -741,7 +744,7 @@ mod tests {
 
     #[test]
     fn missing_config_is_default() {
-        let cfg = load_config(Path::new("/no/such/kirby.toml"));
+        let cfg = load_config(Path::new("/no/such/kibble.toml"));
         assert!(cfg.source.is_empty());
     }
 
@@ -757,11 +760,11 @@ mod tests {
 
     #[test]
     fn paths_default_and_override() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert_eq!(def.paths.data_root, "data");
         assert_eq!(def.paths.dataset_dir, "data/datasets/unsloth");
 
-        let cfg: KirbyConfig = toml::from_str(
+        let cfg: KibbleConfig = toml::from_str(
             "[paths]\ndata_root = \"corpus\"\ndataset_dir = \"out/ds\"\n",
         )
         .unwrap();
@@ -782,35 +785,35 @@ mod tests {
             dest = "scripts/train_kaggle.py"
 
             [pack.metadata]
-            id = "vxfemboy/lolimgay"
-            title = "lolimgay"
+            id = "example-user/example-dataset"
+            title = "Example Dataset"
             license = "other"
         "#;
-        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        let cfg: KibbleConfig = toml::from_str(toml).unwrap();
         let pack = cfg.pack.unwrap();
         assert_eq!(pack.name, "style-lora");
         assert_eq!(pack.splits, vec!["train", "valid"]);
         assert_eq!(pack.staging, "kaggle/dataset-staging"); // default
         assert_eq!(pack.include.len(), 1);
         assert_eq!(pack.include[0].dest, "scripts/train_kaggle.py");
-        assert_eq!(pack.metadata.id.as_deref(), Some("vxfemboy/lolimgay"));
+        assert_eq!(pack.metadata.id.as_deref(), Some("example-user/example-dataset"));
     }
 
     #[test]
     fn missing_pack_is_none() {
-        let cfg: KirbyConfig = toml::from_str("").unwrap();
+        let cfg: KibbleConfig = toml::from_str("").unwrap();
         assert!(cfg.pack.is_none());
     }
 
     #[test]
     fn eval_config_defaults_and_override() {
-        let cfg: KirbyConfig = toml::from_str("[eval]\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[eval]\n").unwrap();
         let e = cfg.eval.unwrap();
         assert_eq!(e.method, "sft");
         assert_eq!(e.out, "eval/report");
         assert!(e.dataset_dir.is_none());
         assert_eq!(e.thresholds.max_duplicate_rate, 0.02);
-        let o: KirbyConfig = toml::from_str("[eval]\ndataset_dir=\"d\"\n[eval.thresholds]\nmax_duplicate_rate=0.05\n").unwrap();
+        let o: KibbleConfig = toml::from_str("[eval]\ndataset_dir=\"d\"\n[eval.thresholds]\nmax_duplicate_rate=0.05\n").unwrap();
         let e = o.eval.unwrap();
         assert_eq!(e.dataset_dir.as_deref(), Some("d"));
         assert_eq!(e.thresholds.max_duplicate_rate, 0.05);
@@ -820,7 +823,7 @@ mod tests {
     #[test]
     fn eval_max_topic_share_default_and_override() {
         assert!((EvalThresholds::default().max_topic_share - 0.60).abs() < 1e-9);
-        let cfg: KirbyConfig = toml::from_str("[eval.thresholds]\nmax_topic_share = 0.4\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[eval.thresholds]\nmax_topic_share = 0.4\n").unwrap();
         assert!((cfg.eval.unwrap().thresholds.max_topic_share - 0.4).abs() < 1e-9);
     }
 
@@ -838,7 +841,7 @@ path = "benchmarks/qa.jsonl"
 method = "contains"
 threshold = 0.7
 "#;
-        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        let cfg: KibbleConfig = toml::from_str(toml).unwrap();
         let b = cfg.bench.unwrap();
         assert_eq!(b.out, "bench/report");
         assert_eq!(b.model.model, "style-lora");
@@ -851,36 +854,36 @@ threshold = 0.7
 
     #[test]
     fn fetch_defaults_and_override() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert_eq!(def.fetch.ingest_root, "data/ingest");
         assert_eq!(def.fetch.max_bytes, 1_073_741_824);
         assert_eq!(def.fetch.datasets_root, "data/datasets");
         assert_eq!(def.fetch.models_root, "data/models");
 
-        let cfg: KirbyConfig = toml::from_str("[fetch]\ningest_root = \"dl\"\nmax_bytes = 1000\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[fetch]\ningest_root = \"dl\"\nmax_bytes = 1000\n").unwrap();
         assert_eq!(cfg.fetch.ingest_root, "dl");
         assert_eq!(cfg.fetch.max_bytes, 1000);
     }
 
     #[test]
     fn serve_defaults_and_override() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert_eq!(def.serve.bind, "127.0.0.1:7777");
         assert!(def.serve.allow_hosts.is_empty());
 
-        let cfg: KirbyConfig = toml::from_str("[serve]\nbind = \"0.0.0.0:9000\"\nallow_hosts = [\"127.0.0.1\"]\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[serve]\nbind = \"0.0.0.0:9000\"\nallow_hosts = [\"127.0.0.1\"]\n").unwrap();
         assert_eq!(cfg.serve.bind, "0.0.0.0:9000");
         assert_eq!(cfg.serve.allow_hosts, vec!["127.0.0.1".to_string()]);
     }
 
     #[test]
     fn extract_defaults_and_override() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert_eq!(def.extract.out, "data/extracted");
         assert_eq!(def.extract.max_bytes, 524_288_000);
         assert_eq!(def.extract.ocr.cli, "");
 
-        let cfg: KirbyConfig = toml::from_str(
+        let cfg: KibbleConfig = toml::from_str(
             "[extract]\nout = \"ex\"\n\n[extract.ocr]\nbase_url = \"http://o\"\nmodel = \"m\"\ncli = \"tesseract\"\n",
         )
         .unwrap();
@@ -891,52 +894,52 @@ threshold = 0.7
 
     #[test]
     fn extract_pdf_defaults_and_override() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert_eq!(def.extract.pdf.render_cli, "pdftoppm");
         assert_eq!(def.extract.pdf.min_chars, 50);
 
-        let cfg: KirbyConfig = toml::from_str("[extract.pdf]\nrender_cli = \"mutool\"\nmin_chars = 10\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[extract.pdf]\nrender_cli = \"mutool\"\nmin_chars = 10\n").unwrap();
         assert_eq!(cfg.extract.pdf.render_cli, "mutool");
         assert_eq!(cfg.extract.pdf.min_chars, 10);
     }
 
     #[test]
     fn extract_video_office_defaults_and_override() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert_eq!(def.extract.video.cli, "ffmpeg");
         assert_eq!(def.extract.office.cli, "pandoc");
 
-        let cfg: KirbyConfig = toml::from_str("[extract.video]\ncli = \"avconv\"\n\n[extract.office]\ncli = \"soffice\"\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[extract.video]\ncli = \"avconv\"\n\n[extract.office]\ncli = \"soffice\"\n").unwrap();
         assert_eq!(cfg.extract.video.cli, "avconv");
         assert_eq!(cfg.extract.office.cli, "soffice");
     }
 
     #[test]
     fn caps_defaults_and_override() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
-        assert_eq!(def.caps.root, "~/.kirby/caps");
+        let def: KibbleConfig = toml::from_str("").unwrap();
+        assert_eq!(def.caps.root, "~/.kibble/caps");
         assert_eq!(def.caps.max_bytes, 524_288_000);
-        let cfg: KirbyConfig = toml::from_str("[caps]\nroot = \"/tmp/caps\"\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[caps]\nroot = \"/tmp/caps\"\n").unwrap();
         assert_eq!(cfg.caps.root, "/tmp/caps");
     }
 
     #[test]
     fn curate_config_defaults_and_override() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert!(def.curate.dedup);
         assert!(def.curate.leakage_safe_split);
-        let cfg: KirbyConfig = toml::from_str("[curate]\nleakage_safe_split = false\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[curate]\nleakage_safe_split = false\n").unwrap();
         assert!(cfg.curate.dedup); // unspecified keeps default
         assert!(!cfg.curate.leakage_safe_split);
     }
 
     #[test]
     fn curate_filter_defaults() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert!(def.curate.drop_malformed);
         assert!(def.curate.drop_degenerate);
         assert_eq!(def.curate.min_answer_chars, 20);
-        let cfg: KirbyConfig = toml::from_str("[curate]\ndrop_degenerate = false\nmin_answer_chars = 5\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[curate]\ndrop_degenerate = false\nmin_answer_chars = 5\n").unwrap();
         assert!(cfg.curate.drop_malformed);     // default kept
         assert!(!cfg.curate.drop_degenerate);
         assert_eq!(cfg.curate.min_answer_chars, 5);
@@ -944,11 +947,11 @@ threshold = 0.7
 
     #[test]
     fn curate_near_dedup_defaults() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert!(!def.curate.near_dedup);
         assert_eq!(def.curate.near_dedup_threshold, 0.85);
         assert_eq!(def.curate.shingle_size, 5);
-        let cfg: KirbyConfig = toml::from_str("[curate]\nnear_dedup = true\nnear_dedup_threshold = 0.7\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[curate]\nnear_dedup = true\nnear_dedup_threshold = 0.7\n").unwrap();
         assert!(cfg.curate.near_dedup);
         assert_eq!(cfg.curate.near_dedup_threshold, 0.7);
         assert_eq!(cfg.curate.shingle_size, 5);
@@ -956,14 +959,14 @@ threshold = 0.7
 
     #[test]
     fn classify_config_default_and_parse() {
-        assert!(!KirbyConfig::default().classify.enabled);
-        let cfg: KirbyConfig = toml::from_str("[classify]\nenabled = true\n").unwrap();
+        assert!(!KibbleConfig::default().classify.enabled);
+        let cfg: KibbleConfig = toml::from_str("[classify]\nenabled = true\n").unwrap();
         assert!(cfg.classify.enabled);
     }
 
     #[test]
     fn eval_near_dup_config_defaults() {
-        let def: KirbyConfig = toml::from_str("[eval]\n").unwrap();
+        let def: KibbleConfig = toml::from_str("[eval]\n").unwrap();
         let e = def.eval.unwrap();
         assert!(!e.near_dup);
         assert_eq!(e.thresholds.max_near_duplicate_rate, 0.02);
@@ -975,7 +978,7 @@ threshold = 0.7
     #[test]
     fn bench_search_and_research_fields() {
         let toml = "[bench]\n[bench.model]\nbase_url=\"u\"\nmodel=\"m\"\n[bench.search]\nmax_results=3\nallow_hosts=[\"127.0.0.1\"]\n[[bench.benchmark]]\nname=\"r\"\npath=\"r.jsonl\"\nmethod=\"research\"\nthreshold=0.5\nscorer=\"contains\"\nmax_turns=3\n";
-        let cfg: KirbyConfig = toml::from_str(toml).unwrap();
+        let cfg: KibbleConfig = toml::from_str(toml).unwrap();
         let b = cfg.bench.unwrap();
         let s = b.search.unwrap();
         assert_eq!(s.max_results, 3);
@@ -987,25 +990,25 @@ threshold = 0.7
 
     #[test]
     fn crawl_config_defaults() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert_eq!(def.crawl.max_pages, 50);
         assert_eq!(def.crawl.max_depth, 2);
         assert!(def.crawl.same_host && def.crawl.respect_robots);
-        let cfg: KirbyConfig = toml::from_str("[crawl]\nmax_pages=10\ndelay_ms=0\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[crawl]\nmax_pages=10\ndelay_ms=0\n").unwrap();
         assert_eq!(cfg.crawl.max_pages, 10);
         assert_eq!(cfg.crawl.delay_ms, 0);
     }
 
     #[test]
     fn web_config_defaults_and_parse() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert_eq!(def.web.base_url, "");
         assert!(!def.web.default);
         assert_eq!(def.web.max_results, 5);
         assert_eq!(def.web.fetch_bytes, 2_000_000);
         assert_eq!(def.web.fetch_chars, 4000);
 
-        let c: KirbyConfig = toml::from_str("[web]\nbase_url=\"https://xng.example\"\ndefault=true\nmax_results=3\n").unwrap();
+        let c: KibbleConfig = toml::from_str("[web]\nbase_url=\"https://xng.example\"\ndefault=true\nmax_results=3\n").unwrap();
         assert_eq!(c.web.base_url, "https://xng.example");
         assert!(c.web.default);
         assert_eq!(c.web.max_results, 3);
@@ -1013,16 +1016,16 @@ threshold = 0.7
 
     #[test]
     fn ask_stream_defaults_true_and_parses() {
-        let def: KirbyConfig = toml::from_str("").unwrap();
+        let def: KibbleConfig = toml::from_str("").unwrap();
         assert!(def.ask.stream);
-        let c: KirbyConfig = toml::from_str("[ask]\nstream=false\n").unwrap();
+        let c: KibbleConfig = toml::from_str("[ask]\nstream=false\n").unwrap();
         assert!(!c.ask.stream);
     }
 
     #[test]
     fn detects_code_dir_without_git() {
         use std::fs;
-        let dir = std::env::temp_dir().join(format!("kirby_detect_cb_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_detect_cb_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("main.rs"), "fn main() {}").unwrap();
@@ -1034,7 +1037,7 @@ threshold = 0.7
         let d = ClusterConfig::default();
         assert!(!d.rebalance);
         assert!((d.max_topic_share - 0.35).abs() < 1e-9);
-        let cfg: KirbyConfig = toml::from_str("[cluster]\nrebalance = true\nmax_topic_share = 0.5\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[cluster]\nrebalance = true\nmax_topic_share = 0.5\n").unwrap();
         assert!(cfg.cluster.rebalance);
         assert!((cfg.cluster.max_topic_share - 0.5).abs() < 1e-9);
     }
@@ -1042,20 +1045,20 @@ threshold = 0.7
     #[test]
     fn cluster_llm_labels_default_and_override() {
         assert!(!ClusterConfig::default().llm_labels);
-        let cfg: KirbyConfig = toml::from_str("[cluster]\nllm_labels = true\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[cluster]\nllm_labels = true\n").unwrap();
         assert!(cfg.cluster.llm_labels);
     }
 
     #[test]
     fn cluster_min_cluster_size_default_and_override() {
         assert_eq!(ClusterConfig::default().min_cluster_size, 2);
-        let cfg: KirbyConfig = toml::from_str("[cluster]\nmin_cluster_size = 0\n").unwrap();
+        let cfg: KibbleConfig = toml::from_str("[cluster]\nmin_cluster_size = 0\n").unwrap();
         assert_eq!(cfg.cluster.min_cluster_size, 0);
     }
 
     #[test]
     fn tune_config_parses() {
-        let cfg: KirbyConfig = toml::from_str(concat!(
+        let cfg: KibbleConfig = toml::from_str(concat!(
             "[tune]\nmodel = \"m\"\nsmoke_rows = 5\nout = \"data/tune\"\n",
             "[[tune.phase]]\nname = \"p1\"\nsources = [\"a\",\"b\"]\nmax_steps = 300\n",
             "[[tune.phase]]\nname = \"p2\"\nsources = [\"c\"]\nmax_steps = 400\nresume_from = \"p1\"\n",
@@ -1074,14 +1077,14 @@ threshold = 0.7
 
     #[test]
     fn train_config_parses() {
-        let cfg: KirbyConfig = toml::from_str(
+        let cfg: KibbleConfig = toml::from_str(
             "[train]\ncommand = [\"python\", \"t.py\", \"--config\", \"{config}\"]\ncwd = \"data/tune\"\n",
         ).unwrap();
         let t = cfg.train.expect("train section");
         assert_eq!(t.command, vec!["python", "t.py", "--config", "{config}"]);
         assert_eq!(t.cwd.as_deref(), Some("data/tune"));
         // absent => None
-        let none: KirbyConfig = toml::from_str("").unwrap();
+        let none: KibbleConfig = toml::from_str("").unwrap();
         assert!(none.train.is_none());
     }
 }

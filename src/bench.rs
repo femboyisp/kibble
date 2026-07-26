@@ -165,9 +165,9 @@ async fn run_research_case(
 }
 
 pub async fn run_bench(repo_root: &Path, _strict: bool, stream: bool) -> std::io::Result<BenchReport> {
-    let cfg = load_config(&repo_root.join("kirby.toml"));
+    let cfg = load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let bench: BenchConfig = cfg.bench.ok_or_else(|| std::io::Error::new(
-        std::io::ErrorKind::InvalidInput, "no [bench] table in kirby.toml"))?;
+        std::io::ErrorKind::InvalidInput, "no [bench] table in kibble.toml"))?;
     if bench.benchmark.is_empty() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no [[bench.benchmark]] configured"));
     }
@@ -333,14 +333,14 @@ mod tests {
 
     #[tokio::test]
     async fn run_bench_scores_and_gates() {
-        let root = std::env::temp_dir().join(format!("kirby_bench_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_bench_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("benchmarks")).unwrap();
         std::fs::write(root.join("benchmarks/qa.jsonl"),
             "{\"id\":\"1\",\"prompt\":\"capital of france\",\"expected\":[\"Paris\"]}\n").unwrap();
         // model always answers "Paris is the capital." → the one case passes
         let base = mock_openai("Paris is the capital.", 4);
-        std::fs::write(root.join("kirby.toml"), format!(
+        std::fs::write(root.join(crate::config::CONFIG_FILE), format!(
             "[bench]\n[bench.model]\nbase_url=\"{base}\"\nmodel=\"m\"\n[[bench.benchmark]]\nname=\"qa\"\npath=\"benchmarks/qa.jsonl\"\nmethod=\"contains\"\nthreshold=0.5\n")).unwrap();
         let rep = run_bench(&root, false, false).await.unwrap();
         assert_eq!(rep.benchmarks.len(), 1);
@@ -355,7 +355,7 @@ mod tests {
 
         // now a threshold that fails: model answers wrong
         let base2 = mock_openai("London.", 4);
-        std::fs::write(root.join("kirby.toml"), format!(
+        std::fs::write(root.join(crate::config::CONFIG_FILE), format!(
             "[bench]\n[bench.model]\nbase_url=\"{base2}\"\nmodel=\"m\"\n[[bench.benchmark]]\nname=\"qa\"\npath=\"benchmarks/qa.jsonl\"\nmethod=\"contains\"\nthreshold=0.5\n")).unwrap();
         let rep2 = run_bench(&root, false, false).await.unwrap();
         assert!(!rep2.benchmarks[0].ok && !rep2.overall);
@@ -410,7 +410,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_bench_research_tool_loop() {
-        let root = std::env::temp_dir().join(format!("kirby_research_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kibble_research_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("benchmarks")).unwrap();
         std::fs::write(root.join("benchmarks/r.jsonl"),
@@ -422,7 +422,7 @@ mod tests {
         // searxng mock (one GET)
         let sx_body = r#"{"results":[{"title":"France","url":"https://fr","content":"Paris is the capital of France."}]}"#.to_string();
         let search_base = { let a = mock_seq(vec![sx_body]); a.trim_end_matches("/v1").to_string() };
-        std::fs::write(root.join("kirby.toml"), format!(
+        std::fs::write(root.join(crate::config::CONFIG_FILE), format!(
             "[bench]\n[bench.model]\nbase_url=\"{model_base}\"\nmodel=\"m\"\n[bench.search]\nbase_url=\"{search_base}\"\nallow_hosts=[\"127.0.0.1\"]\n[[bench.benchmark]]\nname=\"r\"\npath=\"benchmarks/r.jsonl\"\nmethod=\"research\"\nscorer=\"contains\"\nthreshold=0.5\nmax_turns=4\n")).unwrap();
         let rep = run_bench(&root, false, false).await.unwrap();
         assert_eq!(rep.benchmarks.len(), 1);
@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn parse_cases_reads_jsonl() {
-        let dir = std::env::temp_dir().join(format!("kirby_cases_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_cases_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("c.jsonl");
         std::fs::write(&p, "{\"id\":\"1\",\"prompt\":\"q\",\"expected\":[\"a\"]}\nnot json\n{\"prompt\":\"m\",\"choices\":[\"x\",\"y\"],\"answer\":\"B\"}\n").unwrap();

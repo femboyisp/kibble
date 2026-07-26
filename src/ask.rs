@@ -1,4 +1,4 @@
-//! `kirby ask` — grounded, cited RAG over the indexed corpus (agentic search loop).
+//! `kibble ask` — grounded, cited RAG over the indexed corpus (agentic search loop).
 
 use crate::config::AskConfig;
 use std::collections::HashMap;
@@ -471,7 +471,7 @@ fn resolve_stream_mode(no_stream: bool, stream_flag: bool, cfg_stream: bool, jso
     if json {
         // NDJSON streaming is opt-in via an explicit --stream; `--json` alone stays a single
         // buffered object (backward compatible — the `[ask].stream` default does NOT auto-stream
-        // JSON, so scripts that pipe `kirby ask --json` still get one parseable object).
+        // JSON, so scripts that pipe `kibble ask --json` still get one parseable object).
         if stream_flag && !no_stream { StreamMode::Json } else { StreamMode::Off }
     } else {
         let want = if no_stream { false } else if stream_flag { true } else { cfg_stream };
@@ -585,11 +585,11 @@ fn print_not_found_options(json: bool, searches: usize) {
     if json {
         println!("{}", serde_json::to_string_pretty(&serde_json::json!({
             "answer": serde_json::Value::Null, "grounded": false, "not_found": true, "searches": searches,
-            "suggestions": ["kirby index <path-or-url> then re-ask", "re-ask with more detail/keywords", "add --chance for a general-knowledge answer"]
+            "suggestions": ["kibble index <path-or-url> then re-ask", "re-ask with more detail/keywords", "add --chance for a general-knowledge answer"]
         })).unwrap());
     } else {
         println!("Searched the corpus ({searches}×) — nothing covers this. Options:");
-        println!("  • Add sources:  kirby index <path-or-url>   then re-ask");
+        println!("  • Add sources:  kibble index <path-or-url>   then re-ask");
         println!("  • Be specific:  re-ask with more detail/keywords");
         println!("  • Try anyway:   add --chance  (general knowledge; may be wrong, not grounded)");
     }
@@ -613,11 +613,11 @@ pub struct AskOptions {
 /// when `[ask].base_url` is unset (the #60 contract) — never panics. Async: drive it on
 /// a tokio runtime.
 pub async fn query(repo_root: &Path, question: &str, opts: AskOptions) -> io::Result<Outcome> {
-    let full = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let full = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let mut cfg = full.ask;
     if let Some(k) = opts.k { cfg.k = k; }
     if cfg.base_url.is_empty() {
-        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
+        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kibble.toml"));
     }
     let proxy = full.network.proxy;
     let chat = EndpointChat::new(&cfg, proxy.as_deref(), StreamMode::Off)?;
@@ -655,11 +655,11 @@ impl AskSink for ChannelSink {
 pub fn query_stream(repo_root: &Path, question: &str, opts: AskOptions)
     -> io::Result<impl tokio_stream::Stream<Item = AskEvent> + Send>
 {
-    let full = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let full = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let mut cfg = full.ask;
     if let Some(k) = opts.k { cfg.k = k; }
     if cfg.base_url.is_empty() {
-        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
+        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kibble.toml"));
     }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AskEvent>();
     let repo = repo_root.to_path_buf();
@@ -709,11 +709,11 @@ pub fn query_stream(repo_root: &Path, question: &str, opts: AskOptions)
 /// - The interactive "what next?" not-found prompt is reachable ONLY when stdin is a
 ///   TTY *and* `json` is false; a piped / non-TTY caller never hits it.
 pub async fn run(repo_root: &Path, question: &str, k: Option<usize>, json: bool, chance: bool, show_context: bool, web_flag: bool, no_web_flag: bool, stream_flag: bool, no_stream_flag: bool) -> io::Result<()> {
-    let full = crate::config::load_config(&repo_root.join("kirby.toml"));
+    let full = crate::config::load_config(&repo_root.join(crate::config::CONFIG_FILE));
     let mut cfg = full.ask;
     if let Some(k) = k { cfg.k = k; }
     if cfg.base_url.is_empty() {
-        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kirby.toml"));
+        return Err(io::Error::other("ask needs a served LLM — set [ask].base_url in kibble.toml"));
     }
     let mode = resolve_stream_mode(no_stream_flag, stream_flag, cfg.stream, json, std::io::stdout().is_terminal());
     let proxy = full.network.proxy;
@@ -844,12 +844,12 @@ mod tests {
 
     // Build a real lexical-only index in a temp repo; returns the repo root.
     async fn temp_index(id: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("kirby_ask_{id}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_ask_{id}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data/notes")).unwrap();
         std::fs::write(dir.join("data/notes/fox.md"), "the quick brown fox jumps over the lazy dog").unwrap();
         std::fs::write(dir.join("data/notes/db.md"), "databases store rows in tables").unwrap();
-        std::fs::write(dir.join("kirby.toml"),
+        std::fs::write(dir.join(crate::config::CONFIG_FILE),
             "[index]\nsources=[\"data/notes\"]\nchunk_chars=1000\n[understand.embed]\nbase_url=\"\"\n").unwrap();
         crate::index::build_index(&dir, None).await.unwrap();
         dir

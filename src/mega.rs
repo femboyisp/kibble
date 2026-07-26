@@ -228,14 +228,14 @@ pub async fn fetch_mega_folder(
         let out = dest.join(&rel);
         if let Some(p) = out.parent() { std::fs::create_dir_all(p)?; }
         let resp = match post_cs(client, &api, &nq, serde_json::json!([{"a":"g","g":1,"n": f.handle}])).await {
-            Ok(r) => r, Err(e) => { eprintln!("kirby: mega node {} failed: {e}", f.handle); continue }
+            Ok(r) => r, Err(e) => { eprintln!("kibble: mega node {} failed: {e}", f.handle); continue }
         };
         let Some(dl) = resp.get("g").and_then(|g| g.as_str()) else { continue };
         let enc = out.with_extension("enc");
         if download_to_file(client, dl, &enc, max_bytes).await.is_err() { continue; }
         match decrypt_file(&enc, &out, &f.aes_key, &f.iv) {
             Ok(n) => { total_files += 1; total_bytes += n; }
-            Err(e) => eprintln!("kirby: decrypt {} failed: {e}", f.name),
+            Err(e) => eprintln!("kibble: decrypt {} failed: {e}", f.name),
         }
         let _ = std::fs::remove_file(&enc);
     }
@@ -446,7 +446,7 @@ mod tests {
         });
 
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_megaf_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_megaf_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let key_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(master);
         let url = format!("http://127.0.0.1:{port}/folder/FOLDID#{key_b64}");
@@ -510,7 +510,7 @@ mod tests {
         });
 
         let client = crate::net::build_client(None).unwrap();
-        let dir = std::env::temp_dir().join(format!("kirby_mega_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kibble_mega_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let key_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key32);
         let url = format!("http://127.0.0.1:{port}/file/FILEID#{key_b64}");
