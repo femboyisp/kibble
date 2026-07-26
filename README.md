@@ -4,13 +4,13 @@
 
 # kibble
 
-**A fast Rust mass-knowledge & data platform — consume anything, gain its powers.**
+**A fast Rust mass-knowledge & data platform — chew through any source into clean datasets.**
 
 ![Rust](https://img.shields.io/badge/Rust-1A1A1A?logo=rust&logoColor=FF9CCB)
 ![tests](https://img.shields.io/badge/tests-386%20passing-FF9CCB)
 ![clippy](https://img.shields.io/badge/clippy-clean-FF9CCB)
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
-![made with](https://img.shields.io/badge/powered%20by-consuming%20%E2%9C%A8-FF9CCB)
+![made with](https://img.shields.io/badge/powered%20by-chewing%20%F0%9F%A6%B4-FF9CCB)
 
 </div>
 
