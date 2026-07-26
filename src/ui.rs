@@ -54,6 +54,16 @@ pub fn fmt_note(msg: &str, color: bool) -> String {
 
 /// Print helpers — ok/note to stdout; warn/err/hint to stderr (so data on stdout stays clean).
 /// Each gates on its own stream's color decision.
+/// The bare-`kibble` greeting (points a newcomer to `init`). The 🦴 accent shows
+/// only when stdout is colored, so `kibble | cat` stays emoji-free.
+pub fn greet() {
+    let face = if color_stdout() { "U・ᴥ・U  🦴  " } else { "" };
+    println!("  {face}new here?");
+    println!("    get started:  kibble init");
+    println!("    then:         kibble index examples && kibble search \"ownership\"");
+    println!("    all commands: kibble --help");
+}
+
 pub fn ok(msg: &str)   { println!("{}", fmt_ok(msg, color_stdout())); }
 pub fn note(msg: &str) { println!("{}", fmt_note(msg, color_stdout())); }
 pub fn warn(msg: &str) { eprintln!("{}", fmt_warn(msg, color_stderr())); }

@@ -255,10 +255,7 @@ async fn main() {
     let cli = Cli::parse();
     ui::init_color(cli.color.into());
     let Some(command) = cli.command else {
-        println!("  U・ᴥ・U  🦴  new here?");
-        println!("    get started:  kibble init");
-        println!("    then:         kibble index examples && kibble search \"ownership\"");
-        println!("    all commands: kibble --help");
+        ui::greet();
         return;
     };
     match command {
@@ -310,7 +307,7 @@ async fn main() {
             let n = extract::run_extract(std::path::Path::new("."), std::path::Path::new(&path), out.as_deref(), skip_unsupported)
                 .await
                 .or_exit();
-            ui::ok(&format!("extracted {n} artifacts → data/extracted"));
+            ui::ok(&format!("extracted {n} artifacts → {}", out.as_deref().unwrap_or("data/extracted")));
         }
         Command::Caps { action } => {
             let repo_root = std::path::Path::new(".");
@@ -397,7 +394,8 @@ async fn main() {
             let root = std::path::Path::new(".");
             let explicit = path.as_ref().map(std::path::PathBuf::from);
             let n = index::build_index(root, explicit.as_deref()).await.or_exit();
-            ui::ok(&format!("indexed {n} chunks → data/index"));
+            let dir = config::load_config(&root.join(crate::config::CONFIG_FILE)).index.dir;
+            ui::ok(&format!("indexed {n} chunks → {dir}"));
             ui::hint("kibble search \"<query>\"");
         }
         Command::Search { query, k, json } => {
