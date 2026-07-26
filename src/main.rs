@@ -266,7 +266,9 @@ async fn main() {
             print!("{}", clean::clean_text(&input));
         }
         Command::Build => {
+            let pb = ui::spinner("building dataset…");
             let stats = build::run_build(std::path::Path::new(".")).await.or_exit();
+            ui::finish(pb);
             if stats.total_documents == 0 {
                 ui::err("no sources found — add [[source]] to kibble.toml or drop files in data/raw/");
                 ui::hint("kibble init   (scaffolds a sample project you can build)");
@@ -299,14 +301,18 @@ async fn main() {
             serve::run_serve(std::path::Path::new(".")).await.or_exit();
         }
         Command::Fetch { url, name, map, max_rows } => {
+            let pb = ui::spinner("fetching…");
             fetch::run_fetch(std::path::Path::new("."), &url, name.as_deref(), map.as_deref(), max_rows)
                 .await
                 .or_exit();
+            ui::finish(pb);
         }
         Command::Extract { path, out, skip_unsupported } => {
+            let pb = ui::spinner("extracting…");
             let n = extract::run_extract(std::path::Path::new("."), std::path::Path::new(&path), out.as_deref(), skip_unsupported)
                 .await
                 .or_exit();
+            ui::finish(pb);
             ui::ok(&format!("extracted {n} artifacts → {}", out.as_deref().unwrap_or("data/extracted")));
         }
         Command::Caps { action } => {
@@ -378,7 +384,9 @@ async fn main() {
             mcp::run_mcp(std::path::Path::new(".")).await.or_exit();
         }
         Command::Crawl { url, depth, max_pages, out, all_hosts } => {
+            let pb = ui::spinner("crawling…");
             let st = crawl::run_crawl(std::path::Path::new("."), &url, depth, max_pages, out, all_hosts).await.or_exit();
+            ui::finish(pb);
             ui::ok(&format!("crawled {} pages ({} skipped) → {}", st.pages, st.skipped, st.out_dir));
         }
         Command::Init { force } => {
@@ -393,7 +401,9 @@ async fn main() {
         Command::Index { path } => {
             let root = std::path::Path::new(".");
             let explicit = path.as_ref().map(std::path::PathBuf::from);
+            let pb = ui::spinner("indexing…");
             let n = index::build_index(root, explicit.as_deref()).await.or_exit();
+            ui::finish(pb);
             let dir = config::load_config(&root.join(crate::config::CONFIG_FILE)).index.dir;
             ui::ok(&format!("indexed {n} chunks → {dir}"));
             ui::hint("kibble search \"<query>\"");

@@ -70,6 +70,22 @@ pub fn warn(msg: &str) { eprintln!("{}", fmt_warn(msg, color_stderr())); }
 pub fn err(msg: &str)  { eprintln!("{}", fmt_err(msg, color_stderr())); }
 pub fn hint(next: &str){ eprintln!("{}", fmt_hint(next, color_stderr())); }
 
+/// A stderr spinner for long operations. Returns None when decoration is gated off
+/// (piped / non-TTY / --color=never) so machine output is never touched.
+pub fn spinner(msg: &str) -> Option<indicatif::ProgressBar> {
+    if !color_stderr() { return None; }
+    let pb = indicatif::ProgressBar::new_spinner();
+    pb.set_draw_target(indicatif::ProgressDrawTarget::stderr());
+    pb.enable_steady_tick(std::time::Duration::from_millis(90));
+    pb.set_message(msg.to_string());
+    Some(pb)
+}
+
+/// Clear a spinner (if any). Call before printing the final ui::ok line.
+pub fn finish(pb: Option<indicatif::ProgressBar>) {
+    if let Some(pb) = pb { pb.finish_and_clear(); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
