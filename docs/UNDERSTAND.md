@@ -1,19 +1,19 @@
 # Understand layer — embeddings, semantic dedup & leakage
 
-The understand layer adds a dense-embedding backend to `kirby`, plus two **opt-in** consumers
+The understand layer adds a dense-embedding backend to `kibble`, plus two **opt-in** consumers
 built on top of it: semantic near-duplicate collapsing in `build` and semantic near-duplicate /
 leakage metrics in `eval`. It is off by default and fails soft — an unconfigured or unreachable
 embedding endpoint never breaks a `build` or `eval` run.
 
 ## Backend (`[understand.embed]`)
 
-`kirby` talks to any OpenAI-compatible `/embeddings` endpoint. The live backend used in
-development is `llama-server --embedding` running on hack-mini
-(`http://hack-mini.lan:8090/v1`, `nomic-embed-text`, 768-dim).
+`kibble` talks to any OpenAI-compatible `/embeddings` endpoint. The live backend used in
+development is `llama-server --embedding` running on localhost
+(`http://localhost:8090/v1`, `nomic-embed-text`, 768-dim).
 
 ```toml
 [understand.embed]
-base_url   = "http://hack-mini.lan:8090/v1"  # empty (default) = disabled
+base_url   = "http://localhost:8090/v1"  # empty (default) = disabled
 model      = "nomic"                          # default
 batch_size = 64                                # default
 store      = "data/embeddings"                 # default
@@ -26,9 +26,9 @@ store      = "data/embeddings"                 # default
 - `store` — where the vector cache lives (see below).
 
 **Auth:** the API key comes from the `EMBED_API_KEY` environment variable, falling back to
-`OPENAI_API_KEY`. Keys are **env-only** — never read from `kirby.toml`. When set, it's sent as a
+`OPENAI_API_KEY`. Keys are **env-only** — never read from `kibble.toml`. When set, it's sent as a
 `Bearer` token; when unset, requests go out with no `authorization` header at all, which is fine
-for a self-hosted endpoint on a trusted LAN (e.g. the hack-mini `llama-server`).
+for a self-hosted endpoint on a trusted network (e.g. a local `llama-server`).
 
 ```bash
 # Embedding endpoint auth for the understand layer (optional on a trusted LAN).
@@ -106,7 +106,7 @@ hash) instead of re-embedding the corpus.
 Because semantic dedup is destructive and semantic metrics are read-only, the recommended order
 is:
 
-1. Set `[understand.embed].base_url` and enable `[eval].semantic` first. Run `kirby eval` and
+1. Set `[understand.embed].base_url` and enable `[eval].semantic` first. Run `kibble eval` and
    look at `semantic_near_duplicate_rate` / `semantic_leakage_rate` on the real corpus at the
    default threshold (0.90) — this is purely observational, nothing changes.
 2. Once the numbers look right (thresholds make sense for the corpus, no surprising leakage),
@@ -117,7 +117,7 @@ is:
 Both consumers are guarded the same way: if `[understand.embed].base_url` is empty (the
 default), the semantic stage is skipped entirely — no network call is attempted. If the endpoint
 is configured but unreachable or returns an error, the failure is caught, a warning is printed to
-stderr (e.g. `kirby: semantic dedup skipped (embed failed): ...`), and `build`/`eval` continue and
+stderr (e.g. `kibble: semantic dedup skipped (embed failed): ...`), and `build`/`eval` continue and
 complete exactly as they would with the feature off — `dropped_semantic_duplicates` stays `0`,
 and `semantic_near_duplicate_rate` / `semantic_leakage_rate` are reported as `null` (absent from
 the gated metrics) rather than failing the run.
@@ -135,6 +135,6 @@ to exercise the store, SimHash, or the `build`/`eval` wiring.
 The vector store and embedder are deliberately generic so the same infrastructure can support,
 without changes to the store format:
 
-- `kirby ask` — retrieval-augmented generation (RAG) answer synthesis on top of `kirby search`
+- `kibble ask` — retrieval-augmented generation (RAG) answer synthesis on top of `kibble search`
   (which now ships — see `docs/RETRIEVE.md`) — plus web-augmentation of retrieval.
 - Clustering / auto-classification of documents using the cached embeddings.

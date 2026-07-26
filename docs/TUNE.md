@@ -1,16 +1,16 @@
-# Curriculum generation — `kirby tune`
+# Curriculum generation — `kibble tune`
 
-`kirby tune` generates the Unsloth trainer's **sprint curriculum** — phased training datasets organized by source — from the built dataset. It maps each `[[tune.phase]]` to a set of sources, groups rows by source, and writes `sprint/<phase>/train.jsonl` datasets + a `config.yaml` that the trainer reads via `yaml.safe_load`.
+`kibble tune` generates the Unsloth trainer's **sprint curriculum** — phased training datasets organized by source — from the built dataset. It maps each `[[tune.phase]]` to a set of sources, groups rows by source, and writes `sprint/<phase>/train.jsonl` datasets + a `config.yaml` that the trainer reads via `yaml.safe_load`.
 
 ## What it tunes on
 
-Tune operates on the **built dataset's training split**: after `kirby build` writes `train.jsonl`, tune reads both `train.jsonl` (the messages) **and** `train.sources.jsonl` (the per-row provenance sidecar that `build` writes), groups rows by source, and assembles them into phases.
+Tune operates on the **built dataset's training split**: after `kibble build` writes `train.jsonl`, tune reads both `train.jsonl` (the messages) **and** `train.sources.jsonl` (the per-row provenance sidecar that `build` writes), groups rows by source, and assembles them into phases.
 
 It requires:
-- A **built dataset** (`train.jsonl` + `train.sources.jsonl`; run `kirby build` first)
-- A **`[tune]` configuration** in `kirby.toml` defining the model, LoRA params, phases, and output location
+- A **built dataset** (`train.jsonl` + `train.sources.jsonl`; run `kibble build` first)
+- A **`[tune]` configuration** in `kibble.toml` defining the model, LoRA params, phases, and output location
 
-Without either, `kirby tune` fails with a clear message (fail-soft).
+Without either, `kibble tune` fails with a clear message (fail-soft).
 
 ## Provenance sidecar
 
@@ -94,15 +94,15 @@ data/tune/
 ## The pipeline
 
 ```
-kirby build
+kibble build
   ↓
   train.jsonl + train.sources.jsonl
   ↓
-kirby tune
+kibble tune
   ↓
   sprint/<phase>/train.jsonl + config.yaml
   ↓
-kirby pack
+kibble pack
   ↓
   Kaggle dataset bundle
   ↓
@@ -123,10 +123,10 @@ Adapter weights + eval
 Tune performs several validation checks and handles errors gracefully:
 
 - **No `[tune]` table:** error with a message pointing to `docs/TUNE.md`
-- **Missing `train.jsonl`:** error message suggests running `kirby build` first
-- **Missing `train.sources.jsonl`:** error message suggests running `kirby build` first
-- **Row/source count mismatch:** error message suggests re-running `kirby build`
-- **Unknown source:** any source name referenced by a `[[tune.phase]]` that never appears in `train.sources.jsonl` prints a warning to stderr (`kirby: tune — source '<src>' has no rows in the dataset`). This fires per missing source name, independent of whether its phase ends up empty.
+- **Missing `train.jsonl`:** error message suggests running `kibble build` first
+- **Missing `train.sources.jsonl`:** error message suggests running `kibble build` first
+- **Row/source count mismatch:** error message suggests re-running `kibble build`
+- **Unknown source:** any source name referenced by a `[[tune.phase]]` that never appears in `train.sources.jsonl` prints a warning to stderr (`kibble: tune — source '<src>' has no rows in the dataset`). This fires per missing source name, independent of whether its phase ends up empty.
 - **Empty phase** (none of its sources contribute rows): skipped — no `sprint/<phase>/train.jsonl` is written for it, and it is omitted from `config.yaml`.
 - **No matching sources:** error if *every* phase is empty (no rows matched any source).
 

@@ -1,6 +1,6 @@
-# Ask layer — agentic, grounded RAG (`kirby ask`)
+# Ask layer — agentic, grounded RAG (`kibble ask`)
 
-`kirby ask "<question>"` answers questions **grounded in the indexed corpus**: it seeds a corpus
+`kibble ask "<question>"` answers questions **grounded in the indexed corpus**: it seeds a corpus
 search, lets a served LLM call a `search_corpus` tool to dig further when the first passages
 don't suffice (an agentic loop, bounded by `[ask].max_rounds`), and returns a **cited** answer —
 or, when the corpus genuinely doesn't cover it, an interactive not-found flow offering to provide
@@ -8,18 +8,18 @@ a source, add detail, or try from general knowledge (`--chance`). This is the "a
 stack (discover → acquire → extract → understand → retrieve → **answer**) — a grounded,
 self-hosted alternative to a web answer engine, over your own data.
 
-It reuses the `retrieve` layer (`kirby index` / `kirby search`) for retrieval and a shared
-OpenAI-compatible chat helper (`src/llm.rs`, also used by `kirby bench`) for the model calls — no
+It reuses the `retrieve` layer (`kibble index` / `kibble search`) for retrieval and a shared
+OpenAI-compatible chat helper (`src/llm.rs`, also used by `kibble bench`) for the model calls — no
 new crate dependency.
 
-## `kirby ask "<question>" [--k N] [--json] [--chance] [--show-context] [--web] [--no-web] [--stream] [--no-stream]`
+## `kibble ask "<question>" [--k N] [--json] [--chance] [--show-context] [--web] [--no-web] [--stream] [--no-stream]`
 
 ```bash
-kirby ask "how does the retry backoff work"
-kirby ask "what's the SSRF guard policy" --k 8 --json
-kirby ask "who wrote the original BASIC interpreter" --chance
-kirby ask "what changed in the latest Rust release" --web
-kirby ask "how does the retry backoff work" --no-stream
+kibble ask "how does the retry backoff work"
+kibble ask "what's the SSRF guard policy" --k 8 --json
+kibble ask "who wrote the original BASIC interpreter" --chance
+kibble ask "what changed in the latest Rust release" --web
+kibble ask "how does the retry backoff work" --no-stream
 ```
 
 - `--k N` — passages retrieved per `search_corpus` call (default `[ask].k`, 6).
@@ -35,13 +35,13 @@ kirby ask "how does the retry backoff work" --no-stream
 
 ## Dependencies
 
-- **A built index** (`kirby index`) — `ask` retrieves via `retrieve::search`. No/empty index
-  errors clearly (`run kirby index first`), same as `kirby search`.
+- **A built index** (`kibble index`) — `ask` retrieves via `retrieve::search`. No/empty index
+  errors clearly (`run kibble index first`), same as `kibble search`.
 - **A served chat LLM** — any OpenAI-compatible `/chat/completions` endpoint (`[ask].base_url`).
   Unlike `search`, this is a **hard dependency**: `ask` can't degrade without a model to talk to.
   An empty `base_url` errors immediately, before any work:
-  `ask needs a served LLM — set [ask].base_url in kirby.toml`.
-- **Retrieval stays fail-soft**, same as `kirby search`: if `[understand.embed].base_url` is down
+  `ask needs a served LLM — set [ask].base_url in kibble.toml`.
+- **Retrieval stays fail-soft**, same as `kibble search`: if `[understand.embed].base_url` is down
   or unconfigured, `search_corpus` calls fall back to lexical-only (BM25) passages instead of
   failing the whole `ask`.
 
@@ -156,7 +156,7 @@ for the three grounding states (cited / retrieved-fallback / ungrounded) and the
 **Human output** (default) — a cited answer (state 1):
 
 ```
-$ kirby ask "how does the retry backoff work"
+$ kibble ask "how does the retry backoff work"
 Retries use exponential backoff with jitter: the delay doubles each attempt, capped
 at a maximum, with up to ±20% random jitter added to avoid thundering-herd retries
 across concurrent callers [1][2].
@@ -173,7 +173,7 @@ Sources:
 ```
 Retrieved:
   [1] [local] src/net.rs — fn backoff(attempt: u32) -> Duration { let base = ...
-  [2] [local] docs/RETRIEVE.md — Fail-soft / lexical-only behavior kirby search never re...
+  [2] [local] docs/RETRIEVE.md — Fail-soft / lexical-only behavior kibble search never re...
   [3] [local] docs/BENCH.md — retry/backoff is also used by the research method's fetc...
 ```
 
@@ -198,7 +198,7 @@ the answer, so consumers get attribution even when the model emitted no `[n]` ma
 
 ## Streaming
 
-`kirby ask` streams the answer **token-by-token** to the terminal as the model generates it,
+`kibble ask` streams the answer **token-by-token** to the terminal as the model generates it,
 instead of waiting for the full response and printing it all at once.
 
 - **Config:** `[ask].stream` (default `true`). **Per-query override:** `--stream` forces streaming
@@ -238,7 +238,7 @@ citation parsing, and `NOTFOUND` classification are all unchanged.
 `--json --stream` emits the answer as **newline-delimited JSON events**, making it possible for
 programmatic consumers to stream an agentic RAG answer without requiring a TTY. This is distinct
 from `--json` alone, which always buffers the full answer into a single object (backward
-compatible — `[ask].stream` does not auto-stream JSON, so scripts piping `kirby ask --json` get
+compatible — `[ask].stream` does not auto-stream JSON, so scripts piping `kibble ask --json` get
 one parseable object for easy handling).
 
 **Events:**
@@ -256,7 +256,7 @@ general-knowledge answers stream tokens then emit a terminal `answer` event with
 **Example transcript:**
 
 ```
-$ kirby ask "how does exponential backoff work" --json --stream
+$ kibble ask "how does exponential backoff work" --json --stream
 {"type":"search","query":"retry backoff strategy","kind":"corpus"}
 {"type":"token","text":"Exponential"}
 {"type":"token","text":" backoff"}
@@ -274,7 +274,7 @@ $ kirby ask "how does exponential backoff work" --json --stream
 {"type":"answer","answer":"Exponential backoff increases the delay between retries, doubling it each time [1].","grounded":true,"sources":[{"n":1,"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"retrieved":[{"kind":"local","source":"src/net.rs","title":"retry backoff implementation","score":0.041}],"searches":2}
 ```
 
-Compare to `kirby ask --json` (buffered):
+Compare to `kibble ask --json` (buffered):
 
 ```json
 {
@@ -290,13 +290,13 @@ Compare to `kirby ask --json` (buffered):
 }
 ```
 
-**Follow-ups (tracked, not yet done):** streaming isn't wired into `kirby bench`'s latency
+**Follow-ups (tracked, not yet done):** streaming isn't wired into `kibble bench`'s latency
 measurements yet (#21).
 
 ## Web-augmented answers
 
 By default `ask` is corpus-only. Passing `--web` (or setting `[web].default = true` in
-`kirby.toml`) gives the model two extra tools alongside `search_corpus`:
+`kibble.toml`) gives the model two extra tools alongside `search_corpus`:
 
 - **`web_search(query)`** — queries a SearXNG instance (`[web].base_url`) or, when `base_url` is
   empty, scrapes DuckDuckGo's HTML results page as a fallback. Returns up to `[web].max_results`
@@ -320,7 +320,7 @@ wins if both are somehow set.
 
 ```toml
 [web]
-base_url    = "https://xng.castletcp.com"   # SearXNG instance; empty → DuckDuckGo HTML scrape fallback
+base_url    = "https://localhost:8888"   # SearXNG instance; empty → DuckDuckGo HTML scrape fallback
 default     = false                          # baseline: web tools off unless --web overrides
 max_results = 5                              # results returned per web_search call
 allow_hosts = []                             # extra hostnames fetch_page may reach (bypasses the SSRF block, e.g. for a trusted internal host)
@@ -328,7 +328,7 @@ fetch_bytes = 2000000                        # cap on raw bytes downloaded per f
 fetch_chars = 4000                           # cap on extracted text characters fed to the model
 ```
 
-`kirby bench`'s `research` method reads its own `[bench.search]` table (same shape, separate
+`kibble bench`'s `research` method reads its own `[bench.search]` table (same shape, separate
 config), but both commands call the same underlying `web_search`/`fetch_page`/parsers in
 `src/websearch.rs` — a shared module, no new crate dependency.
 
@@ -339,7 +339,7 @@ retrieval score; web passages don't have one (it'd be meaningless outside the co
 that field is simply omitted:
 
 ```
-$ kirby ask "how does our retry backoff compare to the latest Rust stdlib guidance" --web
+$ kibble ask "how does our retry backoff compare to the latest Rust stdlib guidance" --web
 Our retry backoff uses exponential delay with jitter [1], which matches current guidance
 recommending jittered backoff to avoid thundering-herd retries [2].
 
@@ -390,7 +390,7 @@ array mirrors the same shape (top few passages that fed the answer):
 
 Pages fetched via `fetch_page` (and results returned by `web_search`) are cited **for that one
 answer only**. They are never written to `data/index` — a web-augmented `ask` doesn't grow your
-corpus; run `kirby fetch`/`kirby index` yourself if a fetched page is worth keeping.
+corpus; run `kibble fetch`/`kibble index` yourself if a fetched page is worth keeping.
 
 ## Not-found flow
 
@@ -401,7 +401,7 @@ at least one refined search before giving up), `ask` doesn't just print an apolo
   choice.
 
   ```
-  $ kirby ask "what's our Q3 pricing strategy"
+  $ kibble ask "what's our Q3 pricing strategy"
   Couldn't find it in your corpus (searched 2×). What next?
     [1] provide a source (path or URL) to index & retry
     [2] add detail/keywords and retry
@@ -411,8 +411,8 @@ at least one refined search before giving up), `ask` doesn't just print an apolo
     path or URL: https://example.com/pricing-memo
   ```
 
-  - `[1]` provide a source — reads a path or URL; a URL is fetched (`kirby fetch`) then the whole
-    index is rebuilt, a local path is indexed directly (`kirby index <path>`); either way `ask`
+  - `[1]` provide a source — reads a path or URL; a URL is fetched (`kibble fetch`) then the whole
+    index is rebuilt, a local path is indexed directly (`kibble index <path>`); either way `ask`
     re-runs the loop against the enlarged index.
   - `[2]` add detail — reads extra text, appends it to the question, and retries.
   - `[3]` try anyway — falls through to the ungrounded answer (same as `--chance`).
@@ -422,9 +422,9 @@ at least one refined search before giving up), `ask` doesn't just print an apolo
   three options and exits 0.
 
   ```
-  $ kirby ask "what's our Q3 pricing strategy" | cat
+  $ kibble ask "what's our Q3 pricing strategy" | cat
   Searched the corpus (2×) — nothing covers this. Options:
-    • Add sources:  kirby index <path-or-url>   then re-ask
+    • Add sources:  kibble index <path-or-url>   then re-ask
     • Be specific:  re-ask with more detail/keywords
     • Try anyway:   add --chance  (general knowledge; may be wrong, not grounded)
   ```
@@ -436,7 +436,7 @@ at least one refined search before giving up), `ask` doesn't just print an apolo
     "not_found": true,
     "searches": 2,
     "suggestions": [
-      "kirby index <path-or-url> then re-ask",
+      "kibble index <path-or-url> then re-ask",
       "re-ask with more detail/keywords",
       "add --chance for a general-knowledge answer"
     ]
@@ -448,7 +448,7 @@ at least one refined search before giving up), `ask` doesn't just print an apolo
   flagged clearly as **not** grounded in the corpus.
 
   ```
-  $ kirby ask "who wrote the original BASIC interpreter" --chance
+  $ kibble ask "who wrote the original BASIC interpreter" --chance
   ⚠ Not in your corpus — general knowledge, may be out of date. Verify independently.
   BASIC was created in 1964 by John Kemeny and Thomas Kurtz at Dartmouth College.
   ```
@@ -466,8 +466,8 @@ at least one refined search before giving up), `ask` doesn't just print an apolo
 
 ```toml
 [ask]
-base_url    = "http://10.0.0.16:8000/v1"       # served LLM on hack-mini (empty → hard error)
-model       = "kirby-style"                     # default
+base_url    = "http://localhost:8000/v1"       # served LLM (empty → hard error)
+model       = "kibble-style"                     # default
 temperature = 0.2                                # default
 max_tokens  = 1024                               # default
 k           = 6                                  # default — passages per search_corpus call
@@ -488,7 +488,7 @@ stream      = true                               # default — stream the answer
   requires stdout to be a TTY and `--json` to be unset (see [Streaming](#streaming)).
 
 **Auth:** the API key comes from the `ASK_API_KEY` environment variable, falling back to
-`OPENAI_API_KEY`. Keys are **env-only** — never read from `kirby.toml`. When set, it's sent as a
+`OPENAI_API_KEY`. Keys are **env-only** — never read from `kibble.toml`. When set, it's sent as a
 `Bearer` token; when unset, requests go out with no `authorization` header at all, which is fine
 for a self-hosted endpoint on a trusted LAN.
 
@@ -502,7 +502,7 @@ ASK_API_KEY=
 - `[ask].base_url` empty → hard error before any work.
 - LLM endpoint unreachable/malformed → error surfaced (the run can't proceed without the model);
   the message names the endpoint.
-- No/empty index → `retrieve::search` already errors (`run kirby index first`); `ask` surfaces it.
+- No/empty index → `retrieve::search` already errors (`run kibble index first`); `ask` surfaces it.
 - Retrieval embeddings down → `search` runs lexical-only (fail-soft), `ask` proceeds on BM25
   passages.
 - Malformed tool-call arguments → that `search_corpus` call yields an empty result (never panics);
@@ -515,7 +515,7 @@ ASK_API_KEY=
 ## Testing
 
 No new crate dependency: `ask.rs` reuses `reqwest`/`serde_json`/`std::io::IsTerminal`, and the
-chat machinery is the same shared `llm::chat_turn` `kirby bench` already uses (extracted into
+chat machinery is the same shared `llm::chat_turn` `kibble bench` already uses (extracted into
 `src/llm.rs` so both commands share one implementation). All tests are deterministic and offline:
 
 - Pure helpers (`parse_citations`, `cited_sources`, `parse_choice`) are unit-tested directly.

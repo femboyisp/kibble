@@ -1,6 +1,6 @@
 # Document catalog — `data/catalog/`
 
-`kirby build` writes a **catalog** of the documents it scans — `data/catalog/documents.jsonl`
+`kibble build` writes a **catalog** of the documents it scans — `data/catalog/documents.jsonl`
 (one row per document) and `data/catalog/summary.json` (role/bucket/topic rollups) — classified
 against `data/catalog/taxonomy.yaml` and `data/catalog/overrides.json`. The catalog is
 **reporting-only**: it inventories what `build` saw, but it is not read by `index`/`ask` (see
@@ -75,7 +75,7 @@ Auto-topics reuse the **train answer-cluster space** — the same centroids as `
 `[cluster].rebalance`. When rebalancing is enabled, that in-memory clustering is reused exactly, so the
 catalog's topic space matches `clusters.json`; when rebalancing is off, topics are clustered fresh from
 the training split. Each cluster is then LLM-named hierarchically via the `[ask]` LLM (fires whenever
-`[ask].base_url` is set — independent of `[cluster].llm_labels`, which only affects plain `kirby cluster`).
+`[ask].base_url` is set — independent of `[cluster].llm_labels`, which only affects plain `kibble cluster`).
 Each document is assigned the **majority topic of its rows** — if rows from the same document scatter
 across clusters, the document inherits the cluster with the most rows; ties break to the **lowest cluster
 index** (deterministic regardless of HashMap iteration order).
@@ -84,7 +84,7 @@ index** (deterministic regardless of HashMap iteration order).
 
 - **Opt-in, default off:** `[classify].enabled = false` → build runs with no embed or LLM calls, and
   `documents.jsonl` is byte-identical to offline mode.
-- **Requires backends:** needs both `[understand.embed].base_url` (embed backend, e.g. `http://hack-mini.lan:8090/v1`)
+- **Requires backends:** needs both `[understand.embed].base_url` (embed backend, e.g. `http://localhost:8090/v1`)
   and an `[ask]` LLM endpoint — the LLM produces the hierarchical names, and the pass skips (rather than
   emitting flat term labels) when it can't.
 - **Fail-soft:** a missing/erroring embed backend, no `[ask]` LLM (or an unparseable/wrong-count naming
@@ -99,7 +99,7 @@ index** (deterministic regardless of HashMap iteration order).
 
 ## Reporting-only
 
-`kirby index`/`ask` retrieve from `[index].sources` (`data/index/chunks.jsonl`), built and read
+`kibble index`/`ask` retrieve from `[index].sources` (`data/index/chunks.jsonl`), built and read
 independently of the catalog — the catalog's `rag` field is informational (it reflects what a role
 *would* imply for RAG-eligibility) and does not gate or filter what `index` actually indexes.
 Changing the taxonomy or overrides changes the catalog's inventory, not what gets retrieved.

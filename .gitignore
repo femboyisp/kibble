@@ -4,12 +4,11 @@
 # local secrets — loaded automatically at startup, never commit
 .env
 
-# eval report output (kirby eval)
+# eval report output (kibble eval)
 /eval/
 
 # corpus / staging / local config — never publish
 data/
 kaggle/
 twitter
-kirby.toml
 kibble.toml

@@ -1,6 +1,6 @@
-# Model benchmarks (`kirby bench`)
+# Model benchmarks (`kibble bench`)
 
-`kirby bench [--strict] [--stream]` runs a served model (OpenAI-compatible endpoint) against the
+`kibble bench [--strict] [--stream]` runs a served model (OpenAI-compatible endpoint) against the
 configured benchmark suite, scoring quality + latency and writing `bench/report/{report.json,report.md}`.
 `--strict` exits nonzero on FAIL so CI can gate a model; `--stream` streams the model's output to
 **stderr** during `method="research"` runs for live visibility (research-only; scoring and the stdout
@@ -12,7 +12,7 @@ table are byte-identical with or without the flag).
 [bench]
 out = "bench/report"
 [bench.model]
-base_url = "http://hack-mini:8000/v1"   # your vLLM / any OpenAI-compatible server
+base_url = "http://localhost:8000/v1"   # your vLLM / any OpenAI-compatible server
 model    = "style-lora"
 temperature = 0.0
 max_tokens  = 512

@@ -1,16 +1,16 @@
-# Retrieve layer — hybrid search (`kirby index` / `kirby search`)
+# Retrieve layer — hybrid search (`kibble index` / `kibble search`)
 
-The retrieve layer turns the corpus into a searchable index: `kirby index` chunks and embeds
-documents into a BM25 + vector index, and `kirby search` ranks passages against a query by fusing
+The retrieve layer turns the corpus into a searchable index: `kibble index` chunks and embeds
+documents into a BM25 + vector index, and `kibble search` ranks passages against a query by fusing
 lexical (BM25) and semantic (cosine) rankings with **Reciprocal Rank Fusion (RRF)**. It reuses the
 `understand` layer's embedding backend and vector cache — no new crate dependency, no separate
 embedding path — and fails soft to lexical-only search when embeddings aren't available.
 
-## `kirby index [path]`
+## `kibble index [path]`
 
 ```bash
-kirby index                # index [index].sources
-kirby index notes/         # index an explicit dir or file instead
+kibble index                # index [index].sources
+kibble index notes/         # index an explicit dir or file instead
 ```
 
 Builds (or rebuilds) the retrieval index:
@@ -26,7 +26,7 @@ Builds (or rebuilds) the retrieval index:
    embedded through the shared `data/embeddings` vector cache (`[understand.embed]` — same store
    `build`/`eval` use, so chunks already embedded elsewhere are reused for free). If no backend is
    configured, or the embed call fails, indexing continues and produces a **lexical-only** index —
-   `kirby index` never errors out over embeddings.
+   `kibble index` never errors out over embeddings.
 4. **BM25.** A hand-rolled BM25 inverted index is built over the tokenized chunk text, regardless
    of whether embeddings succeeded.
 5. **Persist** under `[index].dir` (default `data/index/`):
@@ -37,11 +37,11 @@ Builds (or rebuilds) the retrieval index:
 
 Prints `Indexed N chunk(s) -> data/index (or [index].dir)`.
 
-## `kirby search "<query>" [--k N] [--json]`
+## `kibble search "<query>" [--k N] [--json]`
 
 ```bash
-kirby search "how does the retry backoff work"
-kirby search "ssrf guard" --k 5 --json
+kibble search "how does the retry backoff work"
+kibble search "ssrf guard" --k 5 --json
 ```
 
 Loads the persisted index and ranks chunks against the query:
@@ -64,26 +64,26 @@ Loads the persisted index and ranks chunks against the query:
 ```
 
 `--json` instead prints an array of `{score, source, doc_id, title, text}` (full chunk text, no
-snippet truncation) — for piping into other tools or an eventual `kirby ask` / RAG layer.
+snippet truncation) — for piping into other tools or an eventual `kibble ask` / RAG layer.
 
 ## Fail-soft / lexical-only behavior
 
-`kirby search` never requires an embedding backend:
+`kibble search` never requires an embedding backend:
 
 - **No embed backend configured** (`[understand.embed].base_url` empty) or the index was **built
   lexical-only** (`meta.has_vectors == false`) → BM25 only, no network call.
 - **Endpoint unreachable / embed call fails** → a warning is printed to stderr
-  (`kirby: semantic search skipped (embed failed): ...`) and search continues with BM25 only.
+  (`kibble: semantic search skipped (embed failed): ...`) and search continues with BM25 only.
 - **Index model mismatch** — the model recorded in `meta.json` differs from the currently
   configured `[understand.embed].model` — a warning is printed and search falls back to BM25 only
   (comparing vectors across different embedding spaces would be meaningless).
 
-The same fail-soft rule applies to `kirby index`: without a reachable embed backend it just builds
+The same fail-soft rule applies to `kibble index`: without a reachable embed backend it just builds
 a lexical (BM25-only) index instead of erroring.
 
 **Missing or empty index** — `data/index/chunks.jsonl` doesn't exist, or exists but has no
-chunks — `kirby search` errors clearly: `no index found — run \`kirby index\` first` /
-`index is empty — run \`kirby index\` first`.
+chunks — `kibble search` errors clearly: `no index found — run \`kibble index\` first` /
+`index is empty — run \`kibble index\` first`.
 
 ## Config (`[index]`)
 
@@ -96,7 +96,7 @@ rrf_k       = 60                                                 # default
 ```
 
 - `dir` — where the built index (`chunks.jsonl`/`bm25.json`/`meta.json`) is read/written.
-- `sources` — paths (relative to the repo root) scanned by `kirby index` when no explicit path is
+- `sources` — paths (relative to the repo root) scanned by `kibble index` when no explicit path is
   given; missing entries are skipped.
 - `chunk_chars` — max passage length in characters.
 - `rrf_k` — the RRF constant; higher values flatten the influence of rank position (favor breadth
@@ -115,8 +115,8 @@ against a `StubEmbedder` (identical text → identical vector) rather than a rea
 
 ## Out of scope (follow-ups)
 
-- **`kirby ask`** — RAG answer synthesis (retrieve + generate) on top of `kirby search`.
-- **Web-augmentation** — blending live web search results into retrieval (`kirby bench`'s
+- **`kibble ask`** — RAG answer synthesis (retrieve + generate) on top of `kibble search`.
+- **Web-augmentation** — blending live web search results into retrieval (`kibble bench`'s
   `method = "research"` already does something similar for benchmarking; this would bring it to
   everyday search/ask).
 - **ANN index** — the semantic ranking is currently exact (brute-force cosine over all chunk

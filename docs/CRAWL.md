@@ -1,11 +1,11 @@
-# Web crawler (`kirby crawl`)
+# Web crawler (`kibble crawl`)
 
-`kirby crawl <url>` BFS-crawls a site (same-host, depth/page-limited, `robots.txt`-respecting, polite)
+`kibble crawl <url>` BFS-crawls a site (same-host, depth/page-limited, `robots.txt`-respecting, polite)
 and writes each page as **markdown** into `data/ingest/crawl-<host>/`. Point a `[[source]]` at that dir
 to feed `build`.
 
 ```bash
-kirby crawl https://docs.example.com --depth 2 --max-pages 100
+kibble crawl https://docs.example.com --depth 2 --max-pages 100
 ```
 
 ## Config `[crawl]`

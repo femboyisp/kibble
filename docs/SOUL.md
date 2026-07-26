@@ -1,11 +1,11 @@
-# Soul / serving-artifact emitter (`kirby soul build`)
+# Soul / serving-artifact emitter (`kibble soul build`)
 
 Compiles a versioned `soul.toml` into the serving artifacts a model server consumes — automating and
 versioning the hand-assembled bundle (system prompt + sampling + tools + chat template).
 
 ```bash
-kirby soul build                 # reads ./soul.toml → soul/dist/
-kirby soul build --soul my.toml --out dist/
+kibble soul build                 # reads ./soul.toml → soul/dist/
+kibble soul build --soul my.toml --out dist/
 ```
 
 ## Emitted (`soul/dist/`)
@@ -24,7 +24,7 @@ Provide a base template that contains the marker **inside a double-quoted string
 
 `soul build` replaces the marker with the default prompt **JSON-escaped** (quotes/backslashes/newlines
 → `\"`/`\\`/`\n`), so it drops in safely. If `[template].base` is set but the marker is absent → error.
-KIRBY never parses jinja — it only substitutes the marker.
+KIBBLE never parses jinja — it only substitutes the marker.
 
 ## Prompt library
 `[persona.prompts]` holds named prompts (blog/terse/…); `[persona].default` picks which is baked

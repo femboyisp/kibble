@@ -1,6 +1,6 @@
-# Dataset quality (`kirby eval`)
+# Dataset quality (`kibble eval`)
 
-`kirby eval` grades a built dataset's training-readiness and quality, writing
+`kibble eval` grades a built dataset's training-readiness and quality, writing
 `eval/report/{report.json,report.md}`. It reads `train/valid/test.jsonl` + `stats.json` from
 `[eval].dataset_dir` (default `[paths].dataset_dir`).
 
@@ -17,13 +17,13 @@
 
 ## Topic balance (`max_topic_share`)
 
-When `data/clusters.json` exists (from `kirby cluster`) and an embed backend is configured via `[understand.embed].base_url`, `eval` measures dataset **topic balance**: it embeds each **raw train answer**, assigns it to its nearest cluster centroid, and gates on the largest topic's share of the training set. The `max_topic_share` metric counts toward the quality score / overall PASS and is enforced by `--strict` exactly like every other metric — no separate flag.
+When `data/clusters.json` exists (from `kibble cluster`) and an embed backend is configured via `[understand.embed].base_url`, `eval` measures dataset **topic balance**: it embeds each **raw train answer**, assigns it to its nearest cluster centroid, and gates on the largest topic's share of the training set. The `max_topic_share` metric counts toward the quality score / overall PASS and is enforced by `--strict` exactly like every other metric — no separate flag.
 
-**Note:** `kirby build` can *reduce* topic imbalance via inline rebalancing (`[cluster].rebalance`, default off): it clusters the curated train in-memory, caps over-represented topics, and writes `clusters.json` so `eval` reads the same centroids and converges in one build. The build cap is distinct from the eval gate; set the cap below the gate so rebalancing makes the gate pass. See `docs/CLUSTER.md#cap-vs-gate` and `docs/CLUSTER.md#rebalancing` for details.
+**Note:** `kibble build` can *reduce* topic imbalance via inline rebalancing (`[cluster].rebalance`, default off): it clusters the curated train in-memory, caps over-represented topics, and writes `clusters.json` so `eval` reads the same centroids and converges in one build. The build cap is distinct from the eval gate; set the cap below the gate so rebalancing makes the gate pass. See `docs/CLUSTER.md#cap-vs-gate` and `docs/CLUSTER.md#rebalancing` for details.
 
 **Auto-when-available & fail-soft:**
 Computed only when all of the following hold:
-- `data/clusters.json` is present (written by `kirby cluster` or a previous `kirby build` with `[cluster].enabled`)
+- `data/clusters.json` is present (written by `kibble cluster` or a previous `kibble build` with `[cluster].enabled`)
 - `[understand.embed].base_url` is set (embed backend configured; an unreachable backend is handled by the embed-error fail-soft path below, not this guard)
 - Train split is non-empty
 - The cluster model matches `[understand.embed].model` (**model-match guard**: computed embeddings must be comparable to stored centroids)
@@ -46,8 +46,8 @@ Each metric is checked against `[eval.thresholds]`. **Overall PASS iff every gat
 block a bad dataset:
 
 ```bash
-kirby eval            # report only
-kirby eval --strict   # exit 1 if the dataset fails the gate
+kibble eval            # report only
+kibble eval --strict   # exit 1 if the dataset fails the gate
 ```
 
 ```toml

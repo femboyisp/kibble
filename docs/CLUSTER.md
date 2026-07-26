@@ -1,16 +1,16 @@
-# Topic clustering — `kirby cluster`
+# Topic clustering — `kibble cluster`
 
-`kirby cluster` groups the built dataset's answer rows into topics based on their embeddings, discovering structure and coverage gaps. It performs deterministic **spherical k-means** clustering, labels each topic by its most distinctive terms (no LLM by default; opt-in LLM naming via `[cluster].llm_labels`), and writes a `clusters.json` artifact that feeds into a future dataset-balance gate.
+`kibble cluster` groups the built dataset's answer rows into topics based on their embeddings, discovering structure and coverage gaps. It performs deterministic **spherical k-means** clustering, labels each topic by its most distinctive terms (no LLM by default; opt-in LLM naming via `[cluster].llm_labels`), and writes a `clusters.json` artifact that feeds into a future dataset-balance gate.
 
 ## What it clusters
 
-Cluster operates on the **built dataset's answer rows**: after `kirby build` writes `train/valid/test.jsonl`, cluster reads all answer texts, looks up their embeddings from the shared `data/embeddings` cache (reusing the `[understand.embed]` backend), and groups rows by semantic similarity.
+Cluster operates on the **built dataset's answer rows**: after `kibble build` writes `train/valid/test.jsonl`, cluster reads all answer texts, looks up their embeddings from the shared `data/embeddings` cache (reusing the `[understand.embed]` backend), and groups rows by semantic similarity.
 
 It requires:
-- A **built dataset** (`train/valid/test.jsonl`; run `kirby build` first)
-- An **embed backend** configured in `[understand.embed]` with a non-empty `base_url` (e.g. `http://hack-mini.lan:8090/v1`)
+- A **built dataset** (`train/valid/test.jsonl`; run `kibble build` first)
+- An **embed backend** configured in `[understand.embed]` with a non-empty `base_url` (e.g. `http://localhost:8090/v1`)
 
-Without either, `kirby cluster` and the auto-run during `kirby build` complete gracefully with a warning; the command and build still succeed (fail-soft).
+Without either, `kibble cluster` and the auto-run during `kibble build` complete gracefully with a warning; the command and build still succeed (fail-soft).
 
 ## Algorithm & determinism
 
@@ -24,7 +24,7 @@ An optional pass, **gated by `[cluster].llm_labels` (default `false`)**, replace
 
 - **Each topic is renamed** by sending the LLM its distinctive terms + a sample answer, asking for a short title (2–4 words, Title Case). For example, a `old-css-new-css` cluster becomes `Old vs modern CSS`.
 - **One LLM call per clustering run**, using the configured `[ask]` endpoint (`base_url`, `model`, `max_tokens`) and reusing `ASK_API_KEY` / `OPENAI_API_KEY` environment variables. No new endpoint or key required.
-- **Applies everywhere `clusters.json` is written** — the standalone `kirby cluster` command, automatic clustering during `kirby build`, and inline rebalancing. This ensures the report output and eval topic breakdown both show the LLM-named labels.
+- **Applies everywhere `clusters.json` is written** — the standalone `kibble cluster` command, automatic clustering during `kibble build`, and inline rebalancing. This ensures the report output and eval topic breakdown both show the LLM-named labels.
 - **Fail-soft:** if the `[ask]` backend is unavailable, the LLM returns an error, the reply is unparseable, or the count differs from the cluster count, the original distinctive-term labels are kept. Clustering and building never break due to an LLM error.
 - **Non-reproducible labels:** with `llm_labels` on, the cluster centroids, sizes, and answer assignments remain deterministic across runs, but **label text may vary** run-to-run if the LLM's output changes. Set `llm_labels = false` (the default) for full reproducibility.
 
@@ -36,9 +36,9 @@ llm_labels = false   # default: off; set to true to enable LLM-based topic namin
 ## Command
 
 ```bash
-kirby cluster           # cluster with the default k from [cluster].k (default 12)
-kirby cluster --k 8    # cluster into exactly 8 topics
-kirby cluster --json   # emit JSON instead of a formatted table
+kibble cluster           # cluster with the default k from [cluster].k (default 12)
+kibble cluster --k 8    # cluster into exactly 8 topics
+kibble cluster --json   # emit JSON instead of a formatted table
 ```
 
 ### Output
@@ -98,7 +98,7 @@ out              = "data/clusters.json" # default
 llm_labels       = false                # default: opt-in; set to true for LLM-named topic labels
 
 [understand.embed]
-base_url   = "http://hack-mini.lan:8090/v1"  # empty (default) = clustering skipped
+base_url   = "http://localhost:8090/v1"  # empty (default) = clustering skipped
 model      = "nomic"
 batch_size = 64
 store      = "data/embeddings"
@@ -106,15 +106,15 @@ store      = "data/embeddings"
 
 - `[cluster].k` — target number of topics (clamped internally to 1 ≤ k ≤ # rows)
 - `[cluster].min_cluster_size` — after k-means, any cluster *smaller than* this (count `< min_cluster_size`) is merged into its nearest surviving centroid (deterministic; `0`/`1` disables merging). At the default `2` this folds only singleton (size-1) topics; raise it to also merge larger runts (e.g. `3` folds size-1/2 clusters). Note: the post-merge topic count can be lower than `k`.
-- `[cluster].enabled` — gates the automatic run during `kirby build`; the standalone `kirby cluster` command always runs (subject to dataset and embed-backend checks)
+- `[cluster].enabled` — gates the automatic run during `kibble build`; the standalone `kibble cluster` command always runs (subject to dataset and embed-backend checks)
 - `[cluster].out` — where `clusters.json` is written
 - `[cluster].llm_labels` — when `true`, replaces distinctive-term labels with LLM-generated topic names; default `false` (requires configured `[ask]` endpoint)
 - The embedder config (`[understand.embed]`) is **reused**: if the backend is not configured, clustering is skipped with a warning and the build unaffected
-- **Note:** `stats.total_documents` and `documents_by_source` (in `stats.json` written by `kirby build`) now count documents from all sources — `data/raw` plus every `[[source]]` section — not just the `data/raw` pile, so a `[[source]]`-only build reports actual document counts.
+- **Note:** `stats.total_documents` and `documents_by_source` (in `stats.json` written by `kibble build`) now count documents from all sources — `data/raw` plus every `[[source]]` section — not just the `data/raw` pile, so a `[[source]]`-only build reports actual document counts.
 
 ## Auto-run during build
 
-When `[cluster].enabled = true` AND `[understand.embed].base_url` is set (not empty), `kirby build` automatically runs clustering at the end:
+When `[cluster].enabled = true` AND `[understand.embed].base_url` is set (not empty), `kibble build` automatically runs clustering at the end:
 
 ```
 Build complete: 1000 docs -> train 780 / valid 110 / test 110 ...
@@ -125,7 +125,7 @@ This is **fail-soft:** if embedding or clustering fails, a warning is printed an
 
 ## Rebalancing
 
-**When `[cluster].rebalance = true`**, `kirby build` **clusters the curated training set in-memory, caps over-represented topics** against those centroids, and writes them as `data/clusters.json` so the eval gate and the build cap converge in a single build (fixes #34).
+**When `[cluster].rebalance = true`**, `kibble build` **clusters the curated training set in-memory, caps over-represented topics** against those centroids, and writes them as `data/clusters.json` so the eval gate and the build cap converge in a single build (fixes #34).
 
 Rebalancing runs **train-only**, over the **full written train** (both clean rows and raw/code rows; valid and test are untouched). It embeds each written-train row, clusters them via spherical k-means (using `[cluster].k`, deterministic seeding), assigns each row to its nearest centroid, and drops rows from topics exceeding `[cluster].max_topic_share` (default `0.35`) of the training set — specifically, the **farthest-from-centroid** rows, keeping the highest-similarity members. The resulting clustering (train-only centroids and post-cap sizes) is persisted as `clusters.json` so `eval` reads the exact same centroids, ensuring convergence in one build.
 
@@ -137,7 +137,7 @@ rebalance       = false        # default: disabled (deletes training data)
 max_topic_share = 0.35         # default: cap topics at 35% of train split (build-side)
 
 [understand.embed]
-base_url = "http://hack-mini.lan:8090/v1"  # required: embed backend
+base_url = "http://localhost:8090/v1"  # required: embed backend
 model    = "nomic"
 ```
 
@@ -149,8 +149,8 @@ model    = "nomic"
 
 **`[cluster].max_topic_share` (build-time cap, default `0.35`) is distinct from `[eval.thresholds].max_topic_share` (eval-time gate, default `0.60`)**:
 
-- **Build-side cap** — `[cluster].max_topic_share = 0.35` — used by `kirby build` to *reduce* topic imbalance by dropping rows
-- **Eval-side gate** — `[eval.thresholds].max_topic_share = 0.60` — used by `kirby eval` to *measure* topic balance and pass/fail the dataset
+- **Build-side cap** — `[cluster].max_topic_share = 0.35` — used by `kibble build` to *reduce* topic imbalance by dropping rows
+- **Eval-side gate** — `[eval.thresholds].max_topic_share = 0.60` — used by `kibble eval` to *measure* topic balance and pass/fail the dataset
 
 Set the build cap **below** the eval gate (e.g., cap at 0.35, gate at 0.60) so rebalancing makes the gate pass. See `docs/EVAL.md#topic-balance-max_topic_share` for the eval-side details.
 
@@ -170,7 +170,7 @@ Rebalancing gracefully skips if:
 train answers, the model-mismatch and dimension mismatches that the *eval* gate guards against
 cannot arise here — the centroids and the vectors are produced together.)
 
-In every skip case the build **completes unaffected** — the full dataset is written and `stats.json` records `dropped_topic_rebalanced: 0`. The quieter skips (rebalance off, empty train, empty `base_url`) are silent; an embed failure prints a one-line note to **stderr** — `kirby: rebalance skipped (embed init failed): …` or `kirby: rebalance skipped (embed failed): …` (and, for an unexpected error, `kirby: rebalance skipped: …`).
+In every skip case the build **completes unaffected** — the full dataset is written and `stats.json` records `dropped_topic_rebalanced: 0`. The quieter skips (rebalance off, empty train, empty `base_url`) are silent; an embed failure prints a one-line note to **stderr** — `kibble: rebalance skipped (embed init failed): …` or `kibble: rebalance skipped (embed failed): …` (and, for an unexpected error, `kibble: rebalance skipped: …`).
 
 ### Stats reporting
 

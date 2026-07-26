@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `kirby`, a **mass-knowledge & data platform** — consume anything, extract
+All notable changes to `kibble`, a **mass-knowledge & data platform** — consume anything, extract
 and structure it, and turn it into clean datasets and knowledge bases at scale (discover →
 acquire → extract → understand → curate → retrieve → tune). Entries are grouped by milestone;
 the project is pre-1.0 and unversioned.
@@ -27,16 +27,16 @@ the project is pre-1.0 and unversioned.
   runs off `[index].sources`), so this changes the inventory, not what gets retrieved. No new
   dependency. (Spec B will add emergent auto-topics.)
 
-## `kirby train` — run the trainer against the tune package (Tune B)
+## `kibble train` — run the trainer against the tune package (Tune B)
 
-- **`kirby train`** runs the user-configured `[train].command` (an argv list, no shell) against the
-  `kirby tune` package: it validates the package (`config.yaml` + at least one `sprint/<phase>/
+- **`kibble train`** runs the user-configured `[train].command` (an argv list, no shell) against the
+  `kibble tune` package: it validates the package (`config.yaml` + at least one `sprint/<phase>/
   train.jsonl`), substitutes placeholders (`{config}`/`{out_dir}`/`{sprint_dir}`/`{model}` → absolute
   paths; unknown token = error), then spawns the command with `cwd` defaulting to `[tune].out`,
   streaming its output and propagating its exit code. `--dry-run` prints the resolved command and
   runs nothing; `-- <extra>` appends substituted args. Backend-agnostic — worked examples for
   unsloth/Kaggle, MLX, and generic commands in `docs/TRAIN.md`, which also carries the **Tune C
-  runbook** (upload → train → download adapter → `kirby bench` the tuned model). No new dependency.
+  runbook** (upload → train → download adapter → `kibble bench` the tuned model). No new dependency.
 
 ## Dogfood cleanups (#43)
 
@@ -52,7 +52,7 @@ the project is pre-1.0 and unversioned.
 
 ## `bench --stream` — live research output
 
-- **`kirby bench --stream`** streams the model's output to **stderr** during `method="research"`
+- **`kibble bench --stream`** streams the model's output to **stderr** during `method="research"`
   benchmark runs, for live visibility. Research-only (non-research methods are single-shot and
   unaffected); **the scored answer, score, `--strict` gate, and the printed results table are
   byte-identical** with or without the flag — only live stderr output is added (the streamed
@@ -62,16 +62,16 @@ the project is pre-1.0 and unversioned.
 
 ## `ask --json --stream` — NDJSON event streaming
 
-- **`kirby ask --json --stream`** now streams the answer as newline-delimited JSON events —
+- **`kibble ask --json --stream`** now streams the answer as newline-delimited JSON events —
   `{"type":"search",…}` for each agentic retrieval, `{"type":"token","text":…}` as the model
   generates, then a terminal `{"type":"answer",…}` (same fields as the buffered `--json` object) or
   `{"type":"notfound",…}`. Lets programmatic consumers stream an agentic RAG answer; unlike text
   streaming it does not require a TTY. `--json` alone is unchanged (single buffered object). No new
   dependency (#22).
 
-## `kirby tune` — generate the training curriculum from the build
+## `kibble tune` — generate the training curriculum from the build
 
-- **`kirby tune`** turns the built dataset into the Unsloth trainer's phased **sprint curriculum**
+- **`kibble tune`** turns the built dataset into the Unsloth trainer's phased **sprint curriculum**
   (`sprint/<phase>/train.jsonl`) + `config.yaml`, mapping each `[[tune.phase]]` to a set of sources.
   `build` now emits a per-row provenance sidecar (`<split>.sources.jsonl`; `train.jsonl` stays
   messages-only), which `tune` reads to split rows by source. `config.yaml` is written as JSON
@@ -82,7 +82,7 @@ the project is pre-1.0 and unversioned.
 
 - **`[cluster].llm_labels = true`** (opt-in) names each topic via the `[ask]` LLM from its
   distinctive terms + a sample (`0-old-css` → `Old vs modern CSS`), replacing the term-based
-  labels in `clusters.json`, the `kirby cluster` report, and eval's topic breakdown. Applies
+  labels in `clusters.json`, the `kibble cluster` report, and eval's topic breakdown. Applies
   everywhere `clusters.json` is written (command, build auto-cluster, rebalance). One LLM call
   per run; **fail-soft** — any problem keeps the distinctive-term labels. Default off (zero LLM
   calls). Centroids/sizes/assignment stay deterministic; only label text varies when on.
@@ -90,7 +90,7 @@ the project is pre-1.0 and unversioned.
 
 ## `ask` always shows its grounding
 
-- **`kirby ask` now surfaces the retrieved passages** when a (weak local) model answers from the
+- **`kibble ask` now surfaces the retrieved passages** when a (weak local) model answers from the
   corpus but emits no `[n]` citation markers — instead of `0 source(s)`, it prints a
   `References (retrieved — the model didn't mark citations)` block (top 3 by score) and a
   state-aware footer (`0 cited · N retrieved · M search`). General-knowledge answers
@@ -112,7 +112,7 @@ the project is pre-1.0 and unversioned.
 
 ## Topic-balance gate — `eval` reads `clusters.json`
 
-- **`kirby eval` adds a `max_topic_share` metric** (stage C of clustering, #25): it assigns each
+- **`kibble eval` adds a `max_topic_share` metric** (stage C of clustering, #25): it assigns each
   **train** answer to its nearest topic centroid from `data/clusters.json` and gates on the largest
   topic's share of the training set. Auto-runs when `clusters.json` + an embed backend are present;
   **fail-soft** otherwise (missing file, **model mismatch**, dimension mismatch, or embed error → the
@@ -121,38 +121,38 @@ the project is pre-1.0 and unversioned.
   answers). Config: `[eval.thresholds].max_topic_share` (default `0.60`). No new dependency.
   Build-side topic-aware rebalancing remains a follow-up.
 
-## Topic clustering — `kirby cluster`
+## Topic clustering — `kibble cluster`
 
-- **`kirby cluster [--k N] [--json]`** clusters the built dataset's rows on their answer embeddings
+- **`kibble cluster [--k N] [--json]`** clusters the built dataset's rows on their answer embeddings
   (deterministic spherical **k-means** + k-means++ seeding, no new dep), labels each topic by its
   **distinctive terms**, prints a breakdown, and writes `data/clusters.json` (centroids + labels).
-  **Auto-runs during `kirby build`** (`[cluster]` config, `k=12` default; fail-soft — skipped without
+  **Auto-runs during `kibble build`** (`[cluster]` config, `k=12` default; fail-soft — skipped without
   an embed backend). Centroids are the seam for a future `eval` topic-balance gate (#25); LLM-named
   labels are a follow-up (#26). Reuses the `data/embeddings` cache. `docs/CLUSTER.md`.
   - Labels filter a small static **stopword list** so grammar particles (`the`, `and`, `to`, …)
     never dominate a topic label.
 
-## `ask` token streaming — `kirby ask` streams live
+## `ask` token streaming — `kibble ask` streams live
 
-- `kirby ask` now **streams the answer token-by-token** to the terminal as the model generates it
+- `kibble ask` now **streams the answer token-by-token** to the terminal as the model generates it
   (`[ask].stream`, default on; `--stream`/`--no-stream`; active only on a TTY and not `--json`).
   During tool rounds it prints stderr activity notes (`⋯ searching corpus …`). New `llm::chat_turn_stream`
   (SSE via `reqwest::Response::chunk()` — no new dep) accumulates content + tool-call deltas and returns
   the same shape as `chat_turn`, so citations/loop are unchanged. Follow-ups: bench streaming (#21),
   `--json` streaming (#22).
 
-## Web-augmented `ask` — `kirby ask --web`
+## Web-augmented `ask` — `kibble ask --web`
 
-- **`kirby ask "<q>" [--web] [--no-web]`** gives the model `web_search` + `fetch_page` tools
+- **`kibble ask "<q>" [--web] [--no-web]`** gives the model `web_search` + `fetch_page` tools
   (shared `websearch` module, SearXNG or DuckDuckGo) alongside `search_corpus`, so it answers
   from the corpus first and the live web when needed. Citations tag **[local]** vs **[web]**
   (`--json` sources gain `"kind"`). `[web]` config (`default`, `base_url`, `max_results`,
   `allow_hosts`, fetch caps); web off = corpus-only (unchanged). `fetch_page` stays SSRF-guarded
   + capped. No new crate dep; offline tests via localhost mocks. `bench` reuses the same `websearch` module.
 
-## Ask layer — agentic grounded RAG (`kirby ask`)
+## Ask layer — agentic grounded RAG (`kibble ask`)
 
-- **`kirby ask "<q>" [--k N] [--json] [--chance] [--show-context]`** answers questions grounded in
+- **`kibble ask "<q>" [--k N] [--json] [--chance] [--show-context]`** answers questions grounded in
   the indexed corpus: it seeds a `search`, lets the served LLM call a `search_corpus` tool up to
   `[ask].max_rounds` to dig further, then returns a **cited** answer (`[n]` → source) or, when the
   corpus doesn't cover it, an interactive not-found flow (provide a source & retry / add detail /
@@ -160,57 +160,57 @@ the project is pre-1.0 and unversioned.
   helper (extracted from `bench`). Needs a served LLM (`[ask].base_url`); retrieval stays fail-soft.
   No new crate dep; deterministic offline tests via a scripted-chat seam. `docs/ASK.md`.
 
-## Retrieve layer — hybrid search (`kirby index` / `kirby search`)
+## Retrieve layer — hybrid search (`kibble index` / `kibble search`)
 
-- **`kirby index [path]`** builds a retrieval index over the corpus (`data/raw`/`data/ingest`/
+- **`kibble index [path]`** builds a retrieval index over the corpus (`data/raw`/`data/ingest`/
   `data/extracted`, or an explicit path): chunks each document, embeds chunks via the shared
   `data/embeddings` cache (`[understand.embed]`), and builds a hand-rolled **BM25** inverted index →
   `data/index/{chunks.jsonl,bm25.json,meta.json}`.
-- **`kirby search "<q>" [--k N] [--json]`** ranks passages by **Reciprocal Rank Fusion** of semantic
+- **`kibble search "<q>" [--k N] [--json]`** ranks passages by **Reciprocal Rank Fusion** of semantic
   cosine + BM25, returning score + provenance. **Fail-soft:** with no/unreachable embed backend it
   runs lexical-only (BM25). No new crate dep; deterministic offline tests. `docs/RETRIEVE.md`.
 
 ## Understand layer — embeddings, semantic dedup & leakage
 
-- New `kirby` embedding backend (`[understand.embed]`, OpenAI-compatible `/embeddings`) with a
+- New `kibble` embedding backend (`[understand.embed]`, OpenAI-compatible `/embeddings`) with a
   content-hash **vector store/cache** (`data/embeddings/`, reused across `build`→`eval`) and a
   hand-rolled **SimHash LSH** (random hyperplanes → cosine confirm → union-find). No new crate dep.
 - **Semantic dedup** in `build` (`[curate].semantic_dedup`, opt-in): collapses near-paraphrase
   answers, keeping the longest; reported as `dropped_semantic_duplicates`.
 - **Semantic metrics** in `eval` (`[eval].semantic`, opt-in): `semantic_near_duplicate_rate` +
   `semantic_leakage_rate`, gated (defaults 0.02 / 0.0 at cosine 0.90) into the score and `--strict`.
-- Backend: `llama-server --embedding` (nomic-embed-text, 768-dim) on hack-mini. Deterministic,
+- Backend: `llama-server --embedding` (nomic-embed-text, 768-dim) on localhost. Deterministic,
   offline tests via a stub embedder. `docs/UNDERSTAND.md`.
 
 ## `.env` auto-loading
 
-- kirby now loads the nearest **`.env`** (searching the working directory upward) into the process
-  environment at startup, so secrets (`OCR_API_KEY`, `KIRBY_API_TOKEN`, `OPENAI_API_KEY`, …) no
+- kibble now loads the nearest **`.env`** (searching the working directory upward) into the process
+  environment at startup, so secrets (`OCR_API_KEY`, `KIBBLE_API_TOKEN`, `OPENAI_API_KEY`, …) no
   longer need manual `source`-ing. Real environment variables always win (a shell `export`
   overrides `.env`). Hand-rolled parser (`KEY=VALUE`, `#` comments, optional `export ` prefix,
   quote-stripping) — **no new crate dep**; prints a one-line notice when it loads anything. Ships
   `.env.example`; `.env` is gitignored.
 
-## Soul / serving-artifact emitter — `kirby soul build`
+## Soul / serving-artifact emitter — `kibble soul build`
 
-- **`kirby soul build [--soul] [--out]`** compiles a versioned `soul.toml` (persona + system prompt(s)
+- **`kibble soul build [--soul] [--out]`** compiles a versioned `soul.toml` (persona + system prompt(s)
   + sampling + tools + optional base template) into serving artifacts: `generation_config.json`,
   `system_prompt.txt`, `tools.json`, `chat_template.jinja` (marker substitution — `{{SOUL_DEFAULT_SYSTEM}}`
   → JSON-escaped prompt), and `manifest.json` (sha256 — the registry seed). Pure/deterministic, no new
   deps; ships `soul.example.toml` + `docs/SOUL.md`. Automates/versions the hand-assembled serving bundle.
 
-## Web crawler — `kirby crawl`
+## Web crawler — `kibble crawl`
 
-- **`kirby crawl <url> [--depth][--max-pages][--out][--all-hosts]`** — a Firecrawl-style discovery
+- **`kibble crawl <url> [--depth][--max-pages][--out][--all-hosts]`** — a Firecrawl-style discovery
   layer: BFS-crawls a site (same-host default, depth/page limits, `robots.txt` honored, politeness
   delay, per-page byte cap, SSRF-guarded, real `User-Agent` sent) and writes each page as **markdown**
   into `data/ingest/crawl-<host>/` for `build`. `[crawl]` config; `docs/CRAWL.md`.
 - Static HTML only (no JS rendering — follow-up). Reuses `web`/`serve`-guard/`scraper`; no new deps.
   Verified against live sites.
 
-## MCP server — `kirby mcp`
+## MCP server — `kibble mcp`
 
-- **`kirby mcp`** runs a stdio JSON-RPC 2.0 server (hand-rolled, no MCP SDK dep) exposing the full
+- **`kibble mcp`** runs a stdio JSON-RPC 2.0 server (hand-rolled, no MCP SDK dep) exposing the full
   measure/emit loop as tools an agent/harness (or Claude Code/Desktop) can call: `build`, `eval`,
   `bench`, `soul_build`, `caps_list`, `caps_install`. `initialize`/`tools/list`/`tools/call`/`ping` +
   notifications + correct error codes (`-32601`/`-32602`/`-32700`); tool failures → `isError`.
@@ -229,15 +229,15 @@ the project is pre-1.0 and unversioned.
 - **Security:** `fetch_page` is SSRF-guarded (`serve::url_is_allowed` + `[bench.search].allow_hosts`
   bypass — model-chosen URLs can't reach loopback/private) and byte-capped. No new deps.
 
-## Model benchmark harness — `kirby bench`
+## Model benchmark harness — `kibble bench`
 
-- **`kirby bench [--strict]`** benchmarks a *served* model (any OpenAI-compatible endpoint) against
+- **`kibble bench [--strict]`** benchmarks a *served* model (any OpenAI-compatible endpoint) against
   an extensible suite: `[[bench.benchmark]]` + a `cases.jsonl`, scored by `contains` / `mcq` /
   `judge`, with per-request **latency + tokens/sec**. Per-benchmark thresholds → overall PASS +
   0–100 score; `--strict` exits nonzero for CI. Writes `bench/report.{json,md}`; ships a starter
   suite + `docs/BENCH.md`; keys env-only; panic-safe on malformed endpoint responses.
 - This is the self-improvement loop's steering signal ("did the model get better / fast enough?").
-  KIRBY is the tool, not the harness/model. A live web-research / tool-execution
+  KIBBLE is the tool, not the harness/model. A live web-research / tool-execution
   ("beat-Perplexity") benchmark is the flagship follow-up.
 
 ## Active curation — `build` produces gate-passing datasets
@@ -266,10 +266,10 @@ the project is pre-1.0 and unversioned.
 
 ## Repositioning — mass knowledge & data
 
-- Dropped the original personal "voice/style" framing. KIRBY is a general knowledge & data
+- Dropped the original personal "voice/style" framing. KIBBLE is a general knowledge & data
   acquisition and curation platform; voice tuning was only the first use-case. Docs reframed.
 - `eval` **repurposed** from a voice-fidelity scorer into a **dataset-quality gate**:
-  `kirby eval [--strict]` reads the built `train/valid/test.jsonl` + `stats.json`, validates SFT
+  `kibble eval [--strict]` reads the built `train/valid/test.jsonl` + `stats.json`, validates SFT
   readiness, and scores duplication, train↔valid/test leakage, length, source balance, degeneracy,
   and diversity → `report.{json,md}` with a 0–100 score; `--strict` exits nonzero on FAIL so CI can
   block a bad dataset. The voice scorer (`VoiceProfile`/LLM judge) is removed. Dataset-shaping
@@ -277,11 +277,11 @@ the project is pre-1.0 and unversioned.
 
 ## Capability registry — Layer 7.1 (agentic harness, skills-first)
 
-The copy ability applied to the agent itself: consume a source → gain its skills.
+Skill installation applied to the agent itself: consume a source → gain its skills.
 
-- **`kirby caps install|scan|list|remove`** — detect `SKILL.md` skills in a source (local path or
+- **`kibble caps install|scan|list|remove`** — detect `SKILL.md` skills in a source (local path or
   URL; URL reuses `fetch::resolve`), install them under `<root>/skills/<name>/`, and maintain
-  `<root>/registry.json`. `[caps].root` (default `~/.kirby/caps`), `--force`, `--project`.
+  `<root>/registry.json`. `[caps].root` (default `~/.kibble/caps`), `--force`, `--project`.
 - Detection prunes nested skills (a skill dir is atomic); frontmatter `name`/`description` with
   dir-name fallback; names sanitized.
 - Install is **copy + register only** (skill scripts never executed): dests confined under the
@@ -301,7 +301,7 @@ paths** (no shell, no argv-flag injection); inputs size-capped.
   office docs → plain text. `extract` now covers all artifact kinds (no unsupported gap).
 - **3.2 — PDF:** text-layer extraction via `pdf-extract`; scanned/sparse PDFs render pages with
   `pdftoppm` → OCR each → concatenate. Errors (instead of emitting empty) if every page fails.
-- **3.1 — framework + OCR + transcription:** `kirby extract` + artifact detection; image OCR
+- **3.1 — framework + OCR + transcription:** `kibble extract` + artifact detection; image OCR
   (vision endpoint, `tesseract` fallback); audio transcription (`/audio/transcriptions`,
   `whisper` fallback); html/text passthrough.
 
@@ -312,20 +312,20 @@ paths** (no shell, no argv-flag injection); inputs size-capped.
   tested.
 - **3c — file hosts:** Dropbox (`dl=1`), Google Drive (`uc?export`), MediaFire (scrape), gofile
   (guest-token API).
-- **3b — `kirby serve`:** axum HTTP API — `POST /ingest` → job id, `GET /jobs/{id}`, `GET /health`.
+- **3b — `kibble serve`:** axum HTTP API — `POST /ingest` → job id, `GET /jobs/{id}`, `GET /health`.
   Bearer-token auth (fail-closed), an **SSRF guard** (blocks loopback/private/link-local incl.
   IPv4-mapped IPv6 and userinfo tricks; `allow_hosts` bypass), in-memory job registry.
-- **3a — `kirby fetch`:** pluggable handler layer — git clone, HuggingFace dataset, open HTTP
+- **3a — `kibble fetch`:** pluggable handler layer — git clone, HuggingFace dataset, open HTTP
   directory crawl, direct HTTP file, archive extraction (zip / tar.gz, zip-slip & tar-symlink
   safe). Streamed `max_bytes` cap; traversal-safe filenames; proxy-aware.
 
 ## Eval & Kaggle wiring
 
-- **`kirby eval`:** blended voice-fidelity score — deterministic heuristic profile + a
+- **`kibble eval`:** blended voice-fidelity score — deterministic heuristic profile + a
   configurable LLM judge (Anthropic or OpenAI-compatible) anchored on real held-out posts;
   writes `report.json` + `report.md`. Generate-or-consume samples; keys from env only;
   judge failures non-fatal.
-- **`kirby pack`:** package the build output into a Kaggle dataset bundle (`[pack]` config:
+- **`kibble pack`:** package the build output into a Kaggle dataset bundle (`[pack]` config:
   splits, includes, metadata) + zip; `kaggle/RUNBOOK.md` documents `build → pack → upload → train`.
 - **Polish:** configurable eval `reference_max`; auth header only sent when a key is set
   (local endpoints need none); `refresh = true` updates a cached git clone via `git pull`.
@@ -336,16 +336,16 @@ paths** (no shell, no argv-flag injection); inputs size-capped.
 - **Phase 2.6:** `extract_main_text` refinements (`<pre>` preserved, nested-block de-dupe);
   host-anchored github detection; `Files` (`.txt`/`.md` dir) and `Blog` (`.html`) source types;
   dataset `preserve_code` (bypass the prose cleaner for code-bearing datasets).
-- **Phase 2.5 (a–c):** tokio runtime + proxy-aware `net` client + `kirby.toml` source spine;
+- **Phase 2.5 (a–c):** tokio runtime + proxy-aware `net` client + `kibble.toml` source spine;
   external chat-dataset merge; local codebase scan; git-URL clone; web/URL fetch + main-text
   extraction.
-- **Phase 2 — `kirby build`:** raw docs + configured sources → catalog (role/topic) → chunk →
+- **Phase 2 — `kibble build`:** raw docs + configured sources → catalog (role/topic) → chunk →
   deterministic 78/12/10 split (`SHA256(doc_id)`) → `{messages}` JSONL + `stats.json`; code
   bypasses the prose cleaner, prose is cleaned at write.
 
 ## Foundation
 
-- **Phase 1 — `kirby clean` + `kirby ingest`:** the text-cleaning rules (strip
+- **Phase 1 — `kibble clean` + `kibble ingest`:** the text-cleaning rules (strip
   mentions/URLs/hashtags/tickers/subreddits/invites/zero-width/empty-brackets, emails preserved)
   and local ingest (Twitter GDPR archive, textfiles tree).
 

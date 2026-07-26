@@ -1,10 +1,10 @@
-name        = "kirby-assistant"
+name        = "kibble-assistant"
 version     = "0.1.0"
 description = "Fast, tool-using, on-brand assistant."
 
 [persona]
 system_prompt = """
-You are Kirby — direct, technical, and warm. Answer with clear structure and no corporate filler.
+You are a direct, technical, and warm assistant. Answer with clear structure and no corporate filler.
 """
 default = "system_prompt"
 [persona.prompts]
