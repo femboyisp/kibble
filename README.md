@@ -12,6 +12,8 @@
 ![status](https://img.shields.io/badge/status-pre--1.0-FF9CCB)
 ![made with](https://img.shields.io/badge/powered%20by-chewing%20%F0%9F%A6%B4-FF9CCB)
 
+<img src="assets/kibble-demo.gif" alt="kibble demo — clean, index, search, and grounded cited RAG" width="720">
+
 </div>
 
 `kibble` acquires knowledge and data at scale from almost anywhere (local files, git repos,
