@@ -4,6 +4,8 @@ use kibble::{
     fetch, index, ingest, init, mcp, pack, retrieve, serve, soul, train, tune,
 };
 
+mod ui;
+
 #[derive(Parser)]
 #[command(
     name = "kibble",
@@ -12,8 +14,19 @@ use kibble::{
     before_help = "  U・ᴥ・U  🦴 kibble 🦴 — fetch · chew · digest"
 )]
 struct Cli {
+    /// When to colorize output.
+    #[arg(long, value_enum, global = true, default_value_t = ColorArg::Auto)]
+    color: ColorArg,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy)]
+enum ColorArg { Auto, Always, Never }
+impl From<ColorArg> for ui::ColorWhen {
+    fn from(c: ColorArg) -> Self {
+        match c { ColorArg::Auto => ui::ColorWhen::Auto, ColorArg::Always => ui::ColorWhen::Always, ColorArg::Never => ui::ColorWhen::Never }
+    }
 }
 
 #[derive(Subcommand)]
@@ -240,6 +253,7 @@ async fn main() {
     // Real env vars always win; this only fills in what isn't already set.
     dotenv::load();
     let cli = Cli::parse();
+    ui::init_color(cli.color.into());
     match cli.command {
         Command::Clean => {
             use std::io::Read;
