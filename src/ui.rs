@@ -1,9 +1,5 @@
 //! Bin-only terminal UX: a single place that owns kibble's color + visual language.
 //! Decoration is gated so piped / --json / non-TTY output stays byte-identical.
-//!
-//! Most of these helpers aren't called from `main.rs` yet — commands are migrated
-//! onto `ui::*` in a later task, on purpose, so this task changes no command output.
-#![allow(dead_code)]
 
 use std::io::IsTerminal;
 use std::sync::OnceLock;
