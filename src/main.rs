@@ -322,12 +322,13 @@ async fn main() {
                 CapsAction::Install { src, force, project } => {
                     let names = caps::install_source(repo_root, &cfg, &src, force, project, false)
                         .await.or_exit();
-                    println!("Installed {} skill(s): {}", names.len(), names.join(", "));
+                    ui::ok(&format!("installed {} skill(s): {}", names.len(), names.join(", ")));
+                    ui::hint("kibble caps list");
                 }
                 CapsAction::Scan { src, project } => {
                     let names = caps::install_source(repo_root, &cfg, &src, false, project, true)
                         .await.or_exit();
-                    println!("Would install {} skill(s): {}", names.len(), names.join(", "));
+                    ui::note(&format!("would install {} skill(s): {}", names.len(), names.join(", ")));
                 }
                 CapsAction::List { project } => {
                     let root = caps::caps_root(&cfg.caps, if project { Some(repo_root) } else { None });
@@ -338,7 +339,7 @@ async fn main() {
                 CapsAction::Remove { name, project } => {
                     let root = caps::caps_root(&cfg.caps, if project { Some(repo_root) } else { None });
                     let removed = caps::remove(&root, &name).or_exit();
-                    println!("{}", if removed { format!("Removed {name}") } else { format!("{name} not found") });
+                    if removed { ui::ok(&format!("removed {name}")); } else { ui::warn(&format!("{name} not found")); }
                 }
             }
         }
