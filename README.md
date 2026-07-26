@@ -36,11 +36,14 @@ cargo install kibble
 # prebuilt binary (Linux / macOS)
 curl -fsSL https://github.com/femboyisp/kibble/releases/latest/download/kibble-installer.sh | sh
 
+# prebuilt binary (Windows, PowerShell)
+powershell -c "irm https://github.com/femboyisp/kibble/releases/latest/download/kibble-installer.ps1 | iex"
+
 # from source
 git clone https://github.com/femboyisp/kibble && cd kibble && cargo build --release
 ```
 
-Prebuilt targets: Linux x86_64/arm64, macOS Intel/Apple Silicon — see [Releases](https://github.com/femboyisp/kibble/releases).
+Prebuilt targets: Linux x86_64/arm64, macOS Intel/Apple Silicon, Windows x86_64 — see [Releases](https://github.com/femboyisp/kibble/releases).
 
 ## Quickstart (30 seconds, no setup)
 
