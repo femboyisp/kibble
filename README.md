@@ -32,6 +32,24 @@ deterministic, structured datasets and knowledge bases — at volume.
 cargo build --release   # binary at target/release/kibble
 ```
 
+## Quickstart (30 seconds, no setup)
+
+```bash
+cargo build --release
+./target/release/kibble index examples/          # BM25 index — no backend needed
+./target/release/kibble search "ownership"        # ranked results in ~1s
+```
+
+`kibble init` scaffolds this (a `kibble.toml` + sample docs) in any directory.
+
+**What needs a backend?** The core pipeline runs fully offline:
+
+| Works offline (no backend) | Needs an LLM/embed endpoint |
+|----------------------------|-----------------------------|
+| `clean` · `index` · `search` · `build` · `eval` · `pack` · `crawl` | `ask` · `bench` · `cluster` · `extract` (OCR/ASR) |
+
+(`index`/`search`/`classify` fail soft to lexical-only BM25 when no embed backend is set — they still work, just without semantic ranking.)
+
 ## Commands
 
 ```
@@ -294,6 +312,19 @@ allow_hosts = []
 fetch_bytes = 2000000
 fetch_chars = 4000
 ```
+
+**Point `ask` at any OpenAI-compatible server** (Ollama, LM Studio, vLLM, llama.cpp):
+
+```toml
+# kibble.toml
+[understand.embed]
+base_url = "http://localhost:11434/v1"   # e.g. `ollama pull nomic-embed-text`
+[ask]
+base_url = "http://localhost:11434/v1"   # e.g. `ollama pull llama3.2`
+model    = "llama3.2"
+```
+
+Or copy the fully-annotated template: `cp kibble.toml.example kibble.toml`.
 
 ```bash
 kibble ask "how does the retry backoff work"
