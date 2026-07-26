@@ -54,6 +54,7 @@ pub mod mcp;
 #[cfg(feature = "full")]
 pub mod crawl;
 pub mod index;
+pub mod init;
 #[cfg(feature = "full")]
 pub mod rebalance;
 pub mod retrieve;

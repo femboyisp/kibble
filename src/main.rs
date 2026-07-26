@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use kibble::{
     ask, bench, build, caps, clean, cluster, config, crawl, dotenv, eval, extract,
-    fetch, index, ingest, mcp, pack, retrieve, serve, soul, train, tune,
+    fetch, index, ingest, init, mcp, pack, retrieve, serve, soul, train, tune,
 };
 
 #[derive(Parser)]
@@ -97,6 +97,12 @@ enum Command {
         /// Follow links to other hosts (default: same host only).
         #[arg(long = "all-hosts")]
         all_hosts: bool,
+    },
+    /// Scaffold a ready-to-run kibble project (kibble.toml + sample corpus) in the current dir.
+    Init {
+        /// Overwrite an existing kibble.toml.
+        #[arg(long)]
+        force: bool,
     },
     /// Build the retrieval index over the corpus (or an explicit path).
     Index {
@@ -351,6 +357,15 @@ async fn main() {
         Command::Crawl { url, depth, max_pages, out, all_hosts } => {
             let st = crawl::run_crawl(std::path::Path::new("."), &url, depth, max_pages, out, all_hosts).await.or_exit();
             println!("Crawled {} → {} pages, {} skipped → {}", st.seed, st.pages, st.skipped, st.out_dir);
+        }
+        Command::Init { force } => {
+            let r = init::run_init(std::path::Path::new("."), force).or_exit();
+            if r.config_written { println!("  ✓ wrote kibble.toml"); }
+            if !r.samples_written.is_empty() {
+                println!("  ✓ wrote {} sample docs under examples/notes/", r.samples_written.len());
+            }
+            for s in &r.samples_skipped { println!("  · skipped {s} (already exists)"); }
+            println!("\n  next: kibble index examples && kibble search \"ownership\"");
         }
         Command::Index { path } => {
             let root = std::path::Path::new(".");
