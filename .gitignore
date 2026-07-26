@@ -6,3 +6,10 @@
 
 # eval report output (kirby eval)
 /eval/
+
+# corpus / staging / local config — never publish
+data/
+kaggle/
+twitter
+kirby.toml
+kibble.toml
