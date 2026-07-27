@@ -43,7 +43,7 @@ aes = { version = "0.9", optional = true }
 base64 = "0.22"
 pdf-extract = { version = "0.12", optional = true }
 owo-colors = { version = "4", optional = true }
-indicatif = { version = "0.17", optional = true }
+indicatif = { version = "0.18", optional = true }
 
 [features]
 default = ["full"]
