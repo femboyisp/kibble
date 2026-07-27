@@ -40,7 +40,7 @@ zip = { version = "2", default-features = false, features = ["deflate"], optiona
 tar = { version = "0.4", optional = true }
 flate2 = { version = "1", optional = true }
 aes = { version = "0.9", optional = true }
-base64 = "0.22"
+base64 = "0.23"
 pdf-extract = { version = "0.12", optional = true }
 owo-colors = { version = "4", optional = true }
 indicatif = { version = "0.17", optional = true }
