@@ -81,8 +81,8 @@ pub fn detect_schema(sample: &[Value], override_map: Option<&ColumnMap>) -> Sche
     }
     // Synonym-detected user/assistant pair (covers prompt+full_answer, query+completion, etc.),
     // after the named schemas so it never shadows them.
-    const USER_SYNS: [&str; 5] = ["prompt", "instruction", "question", "query", "input"];
-    const ASSISTANT_SYNS: [&str; 6] = ["response", "full_answer", "completion", "output", "answer", "assistant"];
+    const USER_SYNS: [&str; 7] = ["prompt", "instruction", "question", "query", "input", "user", "human"];
+    const ASSISTANT_SYNS: [&str; 7] = ["response", "full_answer", "completion", "output", "answer", "assistant", "gpt"];
     let user_col = USER_SYNS.iter().find(|k| has_str_key(first, k));
     let asst_col = ASSISTANT_SYNS.iter().find(|k| has_str_key(first, k));
     if let (Some(u), Some(a)) = (user_col, asst_col) {
@@ -579,6 +579,11 @@ mod tests {
         assert_eq!(detect_schema(&s, None), Schema::Pair("prompt".into(), "full_answer".into()));
         let s2 = vec![json!({"query":"q","completion":"a"})];
         assert_eq!(detect_schema(&s2, None), Schema::Pair("query".into(), "completion".into()));
+        // user/assistant and human/gpt flat columns (common; e.g. reasoning-corpus, distillation dumps)
+        let s3 = vec![json!({"user":"q","assistant":"a"})];
+        assert_eq!(detect_schema(&s3, None), Schema::Pair("user".into(), "assistant".into()));
+        let s4 = vec![json!({"human":"q","gpt":"a"})];
+        assert_eq!(detect_schema(&s4, None), Schema::Pair("human".into(), "gpt".into()));
     }
 
     #[test]
