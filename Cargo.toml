@@ -28,7 +28,7 @@ serde_json = "1"
 parquet = { version = "59", default-features = false, features = ["snap", "zstd", "brotli", "lz4", "flate2-rust_backend", "json"], optional = true }
 serde_yaml = "0.9"
 sha2 = "0.10"
-md-5 = "0.10"
+md-5 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-std", "io-util"] }
 tokio-stream = "0.1"
 axum = { version = "0.8", optional = true }
