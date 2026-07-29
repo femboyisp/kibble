@@ -33,7 +33,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 tokio-stream = "0.1"
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "socks", "multipart"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-tls", "socks", "multipart"] }
 toml = "0.8"
 scraper = "0.20"
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
