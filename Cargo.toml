@@ -44,14 +44,17 @@ base64 = "0.23"
 pdf-extract = { version = "0.12", optional = true }
 owo-colors = { version = "4", optional = true }
 indicatif = { version = "0.18", optional = true }
+rmcp = { version = "3.1", default-features = false, features = ["server", "macros", "transport-io"] }
+anyhow = "1"
 
 [features]
 default = ["full"]
 retrieval = []
-full = ["retrieval", "dep:parquet", "dep:axum", "dep:tower", "dep:pdf-extract", "dep:tar", "dep:flate2", "dep:aes", "dep:zip", "dep:owo-colors", "dep:indicatif"]
+full = ["retrieval", "dep:parquet", "dep:axum", "dep:tower", "dep:pdf-extract", "dep:tar", "dep:flate2", "dep:aes", "dep:zip", "dep:owo-colors", "dep:indicatif", "rmcp/transport-streamable-http-server"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+rmcp = { version = "3.1", default-features = false, features = ["client"] }
 
 # The profile that 'dist' will build with
 [profile.dist]

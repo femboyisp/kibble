@@ -95,8 +95,14 @@ enum Command {
         #[command(subcommand)]
         action: SoulAction,
     },
-    /// Run an MCP (Model Context Protocol) server over stdio, exposing KIBBLE's tools.
-    Mcp,
+    /// Run an MCP (Model Context Protocol) server, exposing KIBBLE's tools.
+    /// Defaults to stdio; pass --http to serve the streamable-HTTP transport instead.
+    Mcp {
+        /// Serve streamable-HTTP on this address (e.g. 127.0.0.1:8090) instead of stdio.
+        /// Binds the given address with no authentication; use a loopback address.
+        #[arg(long)]
+        http: Option<String>,
+    },
     /// Crawl a website (BFS, same-host, markdown) into the ingest tree for `build` — polite by default.
     Crawl {
         /// Seed URL to crawl.
@@ -381,9 +387,10 @@ async fn main() {
                 }
             }
         }
-        Command::Mcp => {
-            mcp::run_mcp(std::path::Path::new(".")).await.or_exit();
-        }
+        Command::Mcp { http } => match http {
+            Some(addr) => mcp::run_http(std::path::Path::new("."), &addr).await.or_exit(),
+            None => mcp::run_stdio(std::path::Path::new(".")).await.or_exit(),
+        },
         Command::Crawl { url, depth, max_pages, out, all_hosts } => {
             let pb = ui::spinner("crawling…");
             let st = crawl::run_crawl(std::path::Path::new("."), &url, depth, max_pages, out, all_hosts).await.or_exit();
