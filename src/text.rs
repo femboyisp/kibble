@@ -1,6 +1,6 @@
 use crate::clean::clean_text;
 use md5::{Digest as Md5Digest, Md5};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 pub fn topic_from_title(title: &str) -> String {
     // Use the stem; replace separators; collapse whitespace; truncate to 120.
