@@ -382,7 +382,7 @@ async fn main() {
             }
         }
         Command::Mcp => {
-            mcp::run_mcp(std::path::Path::new(".")).await.or_exit();
+            mcp::run_stdio(std::path::Path::new(".")).await.or_exit();
         }
         Command::Crawl { url, depth, max_pages, out, all_hosts } => {
             let pb = ui::spinner("crawling…");
