@@ -99,6 +99,7 @@ enum Command {
     /// Defaults to stdio; pass --http to serve the streamable-HTTP transport instead.
     Mcp {
         /// Serve streamable-HTTP on this address (e.g. 127.0.0.1:8090) instead of stdio.
+        /// Binds the given address with no authentication; use a loopback address.
         #[arg(long)]
         http: Option<String>,
     },

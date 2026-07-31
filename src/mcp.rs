@@ -86,6 +86,15 @@ fn tool_err(e: impl std::fmt::Display) -> McpError {
     McpError::internal_error(e.to_string(), None)
 }
 
+/// Wrap a runtime/execution failure (the request was well-formed, the operation
+/// failed) as a *successful* JSON-RPC response carrying `isError:true`, per
+/// `CallToolResult::error`'s doc: the caller's MCP client renders this content,
+/// unlike `Err(McpError)` which most clients show opaquely. This restores the
+/// original hand-rolled server's behavior (see `git show b31019a:src/mcp.rs`).
+fn exec_err(e: impl std::fmt::Display) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(e.to_string())])
+}
+
 #[tool_router]
 impl KibbleServer {
     pub fn new(repo_root: PathBuf) -> Self {
@@ -98,32 +107,36 @@ impl KibbleServer {
 
     #[tool(description = "Build the training dataset from sources; returns BuildStats.")]
     async fn build(&self, Parameters(a): Parameters<PathArgs>) -> Result<CallToolResult, McpError> {
-        json_text(&crate::build::run_build(&self.dir(a.path)).await.map_err(tool_err)?)
+        match crate::build::run_build(&self.dir(a.path)).await {
+            Ok(v) => json_text(&v),
+            Err(e) => Ok(exec_err(e)),
+        }
     }
 
     #[tool(description = "Grade dataset quality; returns the QualityReport (check `overall`).")]
     async fn eval(&self, Parameters(a): Parameters<PathArgs>) -> Result<CallToolResult, McpError> {
-        json_text(
-            &crate::eval::run_eval(&self.dir(a.path), a.strict.unwrap_or(false))
-                .await
-                .map_err(tool_err)?,
-        )
+        match crate::eval::run_eval(&self.dir(a.path), a.strict.unwrap_or(false)).await {
+            Ok(v) => json_text(&v),
+            Err(e) => Ok(exec_err(e)),
+        }
     }
 
     #[tool(description = "Benchmark a served model; returns the BenchReport (check `overall`).")]
     async fn bench(&self, Parameters(a): Parameters<PathArgs>) -> Result<CallToolResult, McpError> {
-        json_text(
-            &crate::bench::run_bench(&self.dir(a.path), a.strict.unwrap_or(false), false)
-                .await
-                .map_err(tool_err)?,
-        )
+        match crate::bench::run_bench(&self.dir(a.path), a.strict.unwrap_or(false), false).await {
+            Ok(v) => json_text(&v),
+            Err(e) => Ok(exec_err(e)),
+        }
     }
 
     #[tool(description = "Compile soul.toml into serving artifacts; returns the manifest.")]
     async fn soul_build(&self, Parameters(a): Parameters<SoulArgs>) -> Result<CallToolResult, McpError> {
         let soul = self.repo_root.join(a.soul.as_deref().unwrap_or("soul.toml"));
         let out = self.repo_root.join(a.out.as_deref().unwrap_or("soul/dist"));
-        json_text(&crate::soul::run_soul_build(&soul, &out).map_err(tool_err)?)
+        match crate::soul::run_soul_build(&soul, &out) {
+            Ok(v) => json_text(&v),
+            Err(e) => Ok(exec_err(e)),
+        }
     }
 
     #[tool(description = "List installed capability skills.")]
@@ -137,10 +150,10 @@ impl KibbleServer {
     #[tool(description = "Install skills from a path or URL.")]
     async fn caps_install(&self, Parameters(a): Parameters<CapsInstallArgs>) -> Result<CallToolResult, McpError> {
         let cfg = crate::config::load_config(&self.repo_root.join(crate::config::CONFIG_FILE));
-        let names = crate::caps::install_source(&self.repo_root, &cfg, &a.src, a.force, a.project, false)
-            .await
-            .map_err(tool_err)?;
-        json_text(&names)
+        match crate::caps::install_source(&self.repo_root, &cfg, &a.src, a.force, a.project, false).await {
+            Ok(names) => json_text(&names),
+            Err(e) => Ok(exec_err(e)),
+        }
     }
 
     #[tool(description = "Semantic + lexical search over kibble's indexed corpus; returns ranked passages.")]
@@ -148,7 +161,10 @@ impl KibbleServer {
         if a.query.trim().is_empty() {
             return Err(tool_err("search requires a non-empty 'query'"));
         }
-        let hits = crate::retrieve::search(&self.repo_root, &a.query, a.k.unwrap_or(8)).await.map_err(tool_err)?;
+        let hits = match crate::retrieve::search(&self.repo_root, &a.query, a.k.unwrap_or(8)).await {
+            Ok(h) => h,
+            Err(e) => return Ok(exec_err(e)),
+        };
         let out: Vec<SearchHit> = hits
             .into_iter()
             .map(|h| SearchHit {
@@ -170,16 +186,17 @@ impl KibbleServer {
         // them apart.
         let cfg = crate::config::load_config(&self.repo_root.join(crate::config::CONFIG_FILE));
         if cfg.ask.base_url.is_empty() {
-            return Err(tool_err("ask endpoint not configured: set [ask].base_url in kibble.toml"));
+            return Ok(exec_err("ask endpoint not configured: set [ask].base_url in kibble.toml"));
         }
         // `ask::query` is the library entry point `Command::Ask` (via `ask::run`) is built
         // on top of: it re-loads `AskConfig` from `config::load_config`, builds
         // `EndpointChat`, and drives `ask::answer` with an internal `CollectSink` — never
         // panics. Reusing it (rather than re-deriving `AskConfig`/`EndpointChat`/`CollectSink`
         // here) keeps this tool in lockstep with the CLI's config-loading contract.
-        let outcome = crate::ask::query(&self.repo_root, &a.question, crate::ask::AskOptions::default())
-            .await
-            .map_err(tool_err)?;
+        let outcome = match crate::ask::query(&self.repo_root, &a.question, crate::ask::AskOptions::default()).await {
+            Ok(o) => o,
+            Err(e) => return Ok(exec_err(e)),
+        };
         let (answer, sources, not_found) = match outcome {
             crate::ask::Outcome::Answered { answer, sources, .. } => (Some(answer), sources, false),
             crate::ask::Outcome::NotFound { .. } => (None, Vec::new(), true),
@@ -381,15 +398,71 @@ mod tests {
     async fn unknown_tool_and_missing_required_arg_error() {
         let client = connect_inprocess(&PathBuf::from(".")).await;
 
-        // unknown tool → call errors (either transport-level error or isError:true)
+        // unknown tool → protocol-level error (rmcp's router rejects it before any tool runs)
         let unknown = client.call_tool(param("nope", json!({}))).await;
-        assert!(unknown.is_err() || unknown.unwrap().is_error == Some(true));
+        assert!(unknown.is_err(), "unknown tool must be a protocol error, got {unknown:?}");
 
-        // caps_install without required 'src' → schema validation rejects the call
+        // caps_install without required 'src' → rmcp's own argument-schema
+        // deserialization deliberately surfaces as Ok(is_error:true), not a protocol
+        // Err — see rmcp 3.1's `into_tool_argument_error`
+        // (src/handler/server/router/tool.rs:146-156), which rewrites any
+        // INVALID_PARAMS whose message starts with "failed to deserialize
+        // parameters:" into a tool-error CallToolResult before it ever reaches our
+        // tool body. That's a framework-level decision upstream of `src/mcp.rs`, not
+        // something this fix controls — confirmed by rmcp's own
+        // `test_argument_deserialization_error_returns_tool_error_result` test.
         let bad = client.call_tool(param("caps_install", json!({}))).await;
-        assert!(bad.is_err() || bad.unwrap().is_error == Some(true));
+        let bad = bad.expect("rmcp surfaces missing-required-arg as Ok(is_error:true), not Err");
+        assert_eq!(bad.is_error, Some(true));
 
         client.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_tool_execution_failure_is_ok_with_is_error_true() {
+        // `soul_build` on a repo root with no soul.toml at all is a well-formed
+        // request (no required args) whose underlying operation fails at runtime:
+        // `parse_soul` can't read a file that doesn't exist. (Unlike `eval`, which is
+        // fail-soft on a missing dataset dir and returns a — technically valid —
+        // report of zero rows, `run_soul_build` genuinely errors here.) This covers
+        // the six legacy tools' new Ok(exec_err(..)) path specifically, as distinct
+        // from `search`/`ask`, which the spec calls out separately.
+        let root = std::env::temp_dir().join(format!("kibble_mcp_legacy_execfail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let client = connect_inprocess(&root).await;
+        let res = client.call_tool(param("soul_build", json!({}))).await;
+        let res = res.expect("legacy-tool execution failure must be Ok, not a protocol error");
+        assert_eq!(res.is_error, Some(true));
+        let text = first_text(&res);
+        assert!(!text.is_empty(), "execution-failure content must carry the error text");
+
+        client.cancel().await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn execution_failure_is_ok_with_is_error_true_not_protocol_err() {
+        // `search` on a repo root with no built index is a well-formed request whose
+        // underlying operation fails at runtime (retrieve::search can't load an index
+        // that was never built). Per the restored isError:true contract, this must come
+        // back as Ok(CallToolResult{is_error: Some(true), ..}) so the model can see and
+        // react to the error text — NOT as a protocol-level Err, which most MCP clients
+        // render opaquely and which aborts the caller's tool loop.
+        let root = std::env::temp_dir().join(format!("kibble_mcp_execfail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let client = connect_inprocess(&root).await;
+        let res = client.call_tool(param("search", json!({"query": "alpha"}))).await;
+        let res = res.expect("execution failure must be Ok, not a protocol error");
+        assert_eq!(res.is_error, Some(true));
+        let text = first_text(&res);
+        assert!(!text.is_empty(), "execution-failure content must carry the error text");
+
+        client.cancel().await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
@@ -405,9 +478,10 @@ mod tests {
         assert!(text.contains("score") && text.contains("text"), "got: {text}");
         assert!(text.contains("alpha.md"), "got: {text}");
 
-        // empty query → clean tool error, not a panic.
+        // empty query → bad-argument validation, a protocol-level error (not a
+        // tool-execution failure, since the request itself is malformed).
         let empty = client.call_tool(param("search", json!({"query": "   "}))).await;
-        assert!(empty.is_err() || empty.unwrap().is_error == Some(true));
+        assert!(empty.is_err(), "empty query must be a protocol error, got {empty:?}");
 
         client.cancel().await.unwrap();
         std::fs::remove_dir_all(&root).ok();
@@ -425,20 +499,14 @@ mod tests {
         build_tiny_index(&root).await;
 
         let client = connect_inprocess(&root).await;
-        // A tool-fn `Err` surfaces as a protocol-level error (`call_tool` returns `Err`),
-        // not an `is_error: true` result — assert on whichever shape it takes, but always
-        // require the message actually names the missing endpoint.
-        match client.call_tool(param("ask", json!({"question": "hi"}))).await {
-            Err(e) => {
-                let msg = e.to_string();
-                assert!(msg.contains("base_url") || msg.contains("endpoint"), "got: {msg}");
-            }
-            Ok(res) => {
-                assert_eq!(res.is_error, Some(true));
-                let text = first_text(&res);
-                assert!(text.contains("base_url") || text.contains("endpoint"), "got: {text}");
-            }
-        }
+        // Unconfigured endpoint is a runtime/execution failure (the request was
+        // well-formed), so it must come back as Ok(is_error:true) with the model-visible
+        // text naming the missing endpoint — never a protocol-level Err.
+        let res = client.call_tool(param("ask", json!({"question": "hi"}))).await;
+        let res = res.expect("unconfigured-endpoint failure must be Ok, not a protocol error");
+        assert_eq!(res.is_error, Some(true));
+        let text = first_text(&res);
+        assert!(text.contains("base_url") || text.contains("endpoint"), "got: {text}");
 
         client.cancel().await.unwrap();
         std::fs::remove_dir_all(&root).ok();
