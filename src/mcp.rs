@@ -47,6 +47,36 @@ struct CapsInstallArgs {
     project: bool,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SearchArgs {
+    query: String,
+    #[serde(default)]
+    k: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+struct SearchHit {
+    score: f32,
+    source: String,
+    title: String,
+    text: String,
+    chunk_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct AskArgs {
+    question: String,
+}
+
+/// Human-readable label for a cited source's kind (mirrors `ask::kind_label`, which
+/// is private to that module).
+fn source_kind_label(kind: crate::ask::SourceKind) -> &'static str {
+    match kind {
+        crate::ask::SourceKind::Corpus => "local",
+        crate::ask::SourceKind::Web => "web",
+    }
+}
+
 fn json_text<T: serde::Serialize>(v: &T) -> Result<CallToolResult, McpError> {
     let s = serde_json::to_string_pretty(v).map_err(|e| McpError::internal_error(e.to_string(), None))?;
     Ok(CallToolResult::success(vec![ContentBlock::text(s)]))
@@ -112,6 +142,58 @@ impl KibbleServer {
             .map_err(tool_err)?;
         json_text(&names)
     }
+
+    #[tool(description = "Semantic + lexical search over kibble's indexed corpus; returns ranked passages.")]
+    async fn search(&self, Parameters(a): Parameters<SearchArgs>) -> Result<CallToolResult, McpError> {
+        if a.query.trim().is_empty() {
+            return Err(tool_err("search requires a non-empty 'query'"));
+        }
+        let hits = crate::retrieve::search(&self.repo_root, &a.query, a.k.unwrap_or(8)).await.map_err(tool_err)?;
+        let out: Vec<SearchHit> = hits
+            .into_iter()
+            .map(|h| SearchHit {
+                score: h.score,
+                source: h.chunk.source,
+                title: h.chunk.title,
+                text: h.chunk.text,
+                chunk_id: h.chunk.chunk_id,
+            })
+            .collect();
+        json_text(&out)
+    }
+
+    #[tool(description = "RAG-answer a question over kibble's corpus with citations. Requires a configured chat endpoint.")]
+    async fn ask(&self, Parameters(a): Parameters<AskArgs>) -> Result<CallToolResult, McpError> {
+        // Check `[ask].base_url` ourselves before delegating so a missing-endpoint error is
+        // never confused with an unrelated failure (e.g. a missing index) that `ask::query`
+        // can also return — both surface as plain `io::Error`, so `map_err` alone can't tell
+        // them apart.
+        let cfg = crate::config::load_config(&self.repo_root.join(crate::config::CONFIG_FILE));
+        if cfg.ask.base_url.is_empty() {
+            return Err(tool_err("ask endpoint not configured: set [ask].base_url in kibble.toml"));
+        }
+        // `ask::query` is the library entry point `Command::Ask` (via `ask::run`) is built
+        // on top of: it re-loads `AskConfig` from `config::load_config`, builds
+        // `EndpointChat`, and drives `ask::answer` with an internal `CollectSink` — never
+        // panics. Reusing it (rather than re-deriving `AskConfig`/`EndpointChat`/`CollectSink`
+        // here) keeps this tool in lockstep with the CLI's config-loading contract.
+        let outcome = crate::ask::query(&self.repo_root, &a.question, crate::ask::AskOptions::default())
+            .await
+            .map_err(tool_err)?;
+        let (answer, sources, not_found) = match outcome {
+            crate::ask::Outcome::Answered { answer, sources, .. } => (Some(answer), sources, false),
+            crate::ask::Outcome::NotFound { .. } => (None, Vec::new(), true),
+        };
+        let sources: Vec<serde_json::Value> = sources
+            .into_iter()
+            .map(|s| {
+                serde_json::json!({
+                    "n": s.n, "kind": source_kind_label(s.kind), "source": s.source, "title": s.title, "score": s.score,
+                })
+            })
+            .collect();
+        json_text(&serde_json::json!({ "answer": answer, "sources": sources, "not_found": not_found }))
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -155,6 +237,23 @@ mod tests {
         }
     }
 
+    fn first_text(res: &CallToolResult) -> String {
+        res.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default()
+    }
+
+    /// Write a minimal kibble.toml + one source doc into `root` and build a real
+    /// lexical-only index (mirrors `retrieve::tests::search_lexical_only_finds_planted_chunk`).
+    async fn build_tiny_index(root: &Path) {
+        std::fs::create_dir_all(root.join("data/notes")).unwrap();
+        std::fs::write(root.join("data/notes/alpha.md"), "alpha beta gamma testing content for search").unwrap();
+        std::fs::write(
+            root.join(crate::config::CONFIG_FILE),
+            "[index]\nsources=[\"data/notes\"]\nchunk_chars=1000\n[understand.embed]\nbase_url=\"\"\n",
+        )
+        .unwrap();
+        crate::index::build_index(root, None).await.unwrap();
+    }
+
     #[tokio::test]
     async fn server_initializes_with_kibble_identity() {
         let (client_t, server_t) = tokio::io::duplex(4096);
@@ -167,7 +266,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_six_tools_and_evals_temp_dataset() {
+    async fn lists_eight_tools_and_evals_temp_dataset() {
         // temp repo with a minimal built dataset (same fixture as the old
         // hand-rolled server's call_eval_and_caps_list test)
         let root = std::env::temp_dir().join(format!("kibble_mcp_rmcp_{}", std::process::id()));
@@ -203,7 +302,7 @@ mod tests {
 
         let tools = client.list_tools(Default::default()).await.unwrap();
         let names: Vec<_> = tools.tools.iter().map(|t| t.name.as_ref()).collect();
-        for want in ["build", "eval", "bench", "soul_build", "caps_list", "caps_install"] {
+        for want in ["build", "eval", "bench", "soul_build", "caps_list", "caps_install", "search", "ask"] {
             assert!(names.contains(&want), "missing {want}");
         }
 
@@ -253,5 +352,57 @@ mod tests {
         assert!(bad.is_err() || bad.unwrap().is_error == Some(true));
 
         client.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn search_returns_hits_on_tiny_index() {
+        let root = std::env::temp_dir().join(format!("kibble_mcp_search_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        build_tiny_index(&root).await;
+
+        let client = connect_inprocess(&root).await;
+        let res = client.call_tool(param("search", json!({"query": "alpha", "k": 3}))).await.unwrap();
+        assert_eq!(res.is_error, Some(false));
+        let text = first_text(&res);
+        assert!(text.contains("score") && text.contains("text"), "got: {text}");
+        assert!(text.contains("alpha.md"), "got: {text}");
+
+        // empty query → clean tool error, not a panic.
+        let empty = client.call_tool(param("search", json!({"query": "   "}))).await;
+        assert!(empty.is_err() || empty.unwrap().is_error == Some(true));
+
+        client.cancel().await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn ask_without_endpoint_errors_cleanly() {
+        // Fresh repo whose kibble.toml has no [ask] section, so `[ask].base_url` defaults
+        // to empty — the `ask` tool must reject this itself as a clean tool-call error
+        // (never a panic), and the error must specifically name the missing endpoint (not
+        // be confused with some other failure, e.g. a missing index — this repo HAS a
+        // built index, so any error here can only be the endpoint check).
+        let root = std::env::temp_dir().join(format!("kibble_mcp_ask_noendpoint_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        build_tiny_index(&root).await;
+
+        let client = connect_inprocess(&root).await;
+        // A tool-fn `Err` surfaces as a protocol-level error (`call_tool` returns `Err`),
+        // not an `is_error: true` result — assert on whichever shape it takes, but always
+        // require the message actually names the missing endpoint.
+        match client.call_tool(param("ask", json!({"question": "hi"}))).await {
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(msg.contains("base_url") || msg.contains("endpoint"), "got: {msg}");
+            }
+            Ok(res) => {
+                assert_eq!(res.is_error, Some(true));
+                let text = first_text(&res);
+                assert!(text.contains("base_url") || text.contains("endpoint"), "got: {text}");
+            }
+        }
+
+        client.cancel().await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
     }
 }
