@@ -214,6 +214,44 @@ pub async fn run_stdio(repo_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Build the axum router serving the kibble MCP server over the streamable-HTTP
+/// transport at `/mcp`. A fresh `KibbleServer` is constructed per request/session
+/// via the `service_factory` closure required by `StreamableHttpService`.
+#[cfg(feature = "full")]
+pub fn http_router(repo_root: PathBuf) -> axum::Router {
+    use rmcp::transport::streamable_http_server::{
+        session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+    };
+
+    let service = StreamableHttpService::new(
+        move || Ok(KibbleServer::new(repo_root.clone())),
+        std::sync::Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default(),
+    );
+    axum::Router::new().nest_service("/mcp", service)
+}
+
+/// Run the kibble MCP server over the opt-in streamable-HTTP transport.
+/// Binds `addr` (intended for localhost) and serves until the process is
+/// killed; there is no authentication layer (see the MCP spec for this repo).
+#[cfg(feature = "full")]
+pub async fn run_http(repo_root: &Path, addr: &str) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    eprintln!(
+        "kibble MCP (streamable-http) listening on http://{addr}/mcp — bind localhost only; no auth (see spec)"
+    );
+    axum::serve(listener, http_router(repo_root.to_path_buf())).await?;
+    Ok(())
+}
+
+/// Run the kibble MCP server over HTTP when built without the `full` feature:
+/// there's no `axum`/`tower` in this build, so give a clear, actionable error
+/// instead of failing to compile or panicking.
+#[cfg(not(feature = "full"))]
+pub async fn run_http(_repo_root: &Path, _addr: &str) -> anyhow::Result<()> {
+    anyhow::bail!("kibble was built without HTTP transport (rebuild with --features full)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +442,24 @@ mod tests {
 
         client.cancel().await.unwrap();
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(feature = "full")]
+    #[tokio::test]
+    async fn http_router_handles_initialize() {
+        use tower::ServiceExt;
+
+        let router = super::http_router(PathBuf::from("."));
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert!(resp.status().is_success(), "got status {}", resp.status());
     }
 }

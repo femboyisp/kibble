@@ -50,7 +50,7 @@ anyhow = "1"
 [features]
 default = ["full"]
 retrieval = []
-full = ["retrieval", "dep:parquet", "dep:axum", "dep:tower", "dep:pdf-extract", "dep:tar", "dep:flate2", "dep:aes", "dep:zip", "dep:owo-colors", "dep:indicatif"]
+full = ["retrieval", "dep:parquet", "dep:axum", "dep:tower", "dep:pdf-extract", "dep:tar", "dep:flate2", "dep:aes", "dep:zip", "dep:owo-colors", "dep:indicatif", "rmcp/transport-streamable-http-server"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
