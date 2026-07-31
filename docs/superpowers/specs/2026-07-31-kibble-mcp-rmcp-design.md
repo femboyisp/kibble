@@ -104,6 +104,8 @@ schemars = "<version rmcp 3.1 re-exports/requires — pin to match>"
 - Auth for the HTTP transport (bind localhost only; note it in `--http` help). A token/allowlist is a follow-up.
 - Streaming/progress notifications for long tools (`build`, `bench`) — return on completion as today; progress is a follow-up.
 - Exposing `crawl`/`train`/`tune`/`fetch` as tools — deferred; this migration keeps the current 6 + adds RAG.
+- **Candle embeddings — separate follow-up plan.** RAG embeddings flow through the `Embedder` trait (today: `EndpointEmbedder`, an external HTTP embed server). The MCP `search`/`ask` tools call `retrieve::search`, which is agnostic to the embedder. A native `CandleEmbedder` (new dep) implementing the same trait is orthogonal to this migration and drops in later without touching MCP code; it makes `kibble mcp --http` self-contained (no external embed endpoint). Not in this plan.
+- **Unifying with `kibble serve` — deferred.** `serve` is the ingest/jobs REST daemon (`/health`, `/ingest`, `/jobs/{id}`); its `AppState` holds no RAG index/embedder. `kibble mcp --http` is a distinct surface (MCP protocol) with its own address. Mounting `/mcp` into serve's axum router (one daemon for REST + MCP) is a future option once serve grows RAG state. A plain REST/OpenAI `/search` endpoint for non-MCP callers is also a separate `serve.rs` addition.
 
 ## File Structure
 
