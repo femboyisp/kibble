@@ -27,6 +27,40 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+fn seed_centroids(pts: &[Vec<f32>], k: usize) -> Vec<Vec<f32>> {
+    let mut seed = 0x00C0_FFEE_u64;
+    let mut centroids = vec![pts[0].clone()];
+    if k == 1 {
+        return centroids;
+    }
+
+    // Earlier seeds stay fixed, so only the newest can improve each point's best score.
+    let mut best = vec![f32::MIN; pts.len()];
+    while centroids.len() < k {
+        let newest = centroids
+            .last()
+            .expect("the first point seeds the centroids");
+        let pairs = pts.iter().zip(&mut best);
+        for (p, score) in pairs {
+            *score = score.max(dot(p, newest));
+        }
+        let d2 = best.iter().map(|&score| (1.0 - score).max(0.0));
+        let sum: f32 = d2.clone().sum();
+        let r = (splitmix64(&mut seed) as f64 / u64::MAX as f64) as f32 * sum;
+        let mut acc = 0.0;
+        let mut chosen = pts.len() - 1;
+        for (i, d) in d2.enumerate() {
+            acc += d;
+            if acc >= r {
+                chosen = i;
+                break;
+            }
+        }
+        centroids.push(pts[chosen].clone());
+    }
+    centroids
+}
+
 /// Spherical k-means over unit-normalized vectors. Deterministic (fixed seed,
 /// `pts[0]` as the first centroid). Returns (assignment per input, centroids).
 pub fn kmeans(vecs: &[Vec<f32>], k: usize) -> (Vec<usize>, Vec<Vec<f32>>) {
@@ -42,28 +76,7 @@ pub fn kmeans(vecs: &[Vec<f32>], k: usize) -> (Vec<usize>, Vec<Vec<f32>>) {
         normalize(p);
     }
 
-    // k-means++ seeding with a deterministic PRNG.
-    let mut seed = 0x00C0_FFEE_u64;
-    let mut centroids: Vec<Vec<f32>> = vec![pts[0].clone()];
-    while centroids.len() < k {
-        let d2: Vec<f32> = pts.iter().map(|p| {
-            let best = centroids.iter().map(|c| dot(p, c)).fold(f32::MIN, f32::max);
-            (1.0 - best).max(0.0)
-        }).collect();
-        let sum: f32 = d2.iter().sum();
-        let r = (splitmix64(&mut seed) as f64 / u64::MAX as f64) as f32 * sum;
-        let mut acc = 0.0;
-        let mut chosen = d2.len() - 1;
-        for (i, &d) in d2.iter().enumerate() {
-            acc += d;
-            if acc >= r {
-                chosen = i;
-                break;
-            }
-        }
-        centroids.push(pts[chosen].clone());
-    }
-
+    let mut centroids = seed_centroids(&pts, k);
     let mut assign = vec![0usize; n];
     for _ in 0..MAX_ITERS {
         let mut changed = false;
@@ -537,6 +550,20 @@ mod tests {
         // deterministic across runs
         let (a2, _) = kmeans(&vecs, 3);
         assert_eq!(a, a2);
+    }
+
+    #[test]
+    fn kmeans_keeps_seed_order_when_distances_reach_zero() {
+        let points = vec![
+            vec![1.0, 0.0],
+            vec![0.0, 1.0],
+            vec![-1.0, 0.0],
+            vec![0.0, -1.0],
+            vec![1.0, 0.0],
+        ];
+        let (assignments, centroids) = kmeans(&points, 5);
+        assert_eq!(assignments, [0, 3, 2, 1, 0]);
+        assert_eq!(centroids, [0, 3, 2, 1, 0].map(|i| points[i].clone()));
     }
 
     #[test]
