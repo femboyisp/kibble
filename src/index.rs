@@ -36,6 +36,29 @@ fn rel(path: &Path, repo_root: &Path) -> String {
     path.strip_prefix(repo_root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
+fn read_text_file(path: &Path, repo_root: &Path) -> Option<IndexDoc> {
+    let ext = path.extension()?.to_str()?;
+    if !TEXT_EXTS.contains(&ext.to_lowercase().as_str()) {
+        return None;
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => return None,
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("kibble: skipping {} ({e})", path.display());
+            return None;
+        }
+    };
+    let source = rel(path, repo_root);
+    let title = path.file_stem()?.to_str().unwrap_or("").to_string();
+    Some(IndexDoc {
+        doc_id: source.clone(),
+        source,
+        title,
+        text,
+    })
+}
+
 /// Recursively collect text-like files under `root` as whole-file documents.
 #[allow(dead_code)]
 fn walk_text_files(root: &Path, repo_root: &Path, out: &mut Vec<IndexDoc>) {
@@ -44,19 +67,8 @@ fn walk_text_files(root: &Path, repo_root: &Path, out: &mut Vec<IndexDoc>) {
         let path = entry.path();
         if path.is_dir() {
             walk_text_files(&path, repo_root, out);
-        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            if !TEXT_EXTS.contains(&ext.to_lowercase().as_str()) {
-                continue;
-            }
-            match std::fs::read_to_string(&path) {
-                Ok(text) if !text.trim().is_empty() => {
-                    let source = rel(&path, repo_root);
-                    let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                    out.push(IndexDoc { doc_id: source.clone(), source, title, text });
-                }
-                Ok(_) => {}
-                Err(e) => eprintln!("kibble: skipping {} ({e})", path.display()),
-            }
+        } else {
+            out.extend(read_text_file(&path, repo_root));
         }
     }
 }
@@ -70,10 +82,7 @@ pub fn load_docs(repo_root: &Path, cfg: &IndexConfig, explicit: Option<&Path>) -
         if p.is_dir() {
             walk_text_files(p, repo_root, &mut docs);
         } else if p.is_file() {
-            let mut one = Vec::new();
-            walk_text_files(p.parent().unwrap_or(repo_root), repo_root, &mut one);
-            let target = rel(p, repo_root);
-            docs.extend(one.into_iter().filter(|d| d.source == target));
+            docs.extend(read_text_file(p, repo_root));
         }
         return docs;
     }
@@ -205,7 +214,30 @@ mod tests {
         let docs = load_docs(&dir, &cfg, Some(&dir.join("other")));
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].source, "other/x.md");
+
+        let target = dir.join("other/note.Md");
+        std::fs::write(&target, " hello\n").expect("write target beside x.md");
+        let docs = load_docs(&dir, &cfg, Some(&target));
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].doc_id, "other/note.Md");
+        assert_eq!(docs[0].source, "other/note.Md");
+        assert_eq!(docs[0].title, "note");
+        assert_eq!(docs[0].text, " hello\n");
+
+        for (name, bytes) in [("empty.txt", b" "), ("bad.md", b"\xff"), ("x.png", b"x")] {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).expect("write skipped input");
+            assert!(load_docs(&dir, &cfg, Some(&path)).is_empty(), "{name}");
+        }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn explicit_bare_filename_needs_no_parent_directory() {
+        let path = Path::new("README.md");
+        let docs = load_docs(Path::new("."), &IndexConfig::default(), Some(path));
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].source, "README.md");
     }
 
     #[test]
