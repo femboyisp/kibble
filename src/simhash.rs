@@ -74,7 +74,14 @@ pub fn sim_dup_drop_indices(vecs: &[Vec<f32>], texts: &[String], threshold: f64)
     let planes = make_planes(max_dim(&[vecs]));
     let sigs: Vec<Option<u64>> = vecs
         .iter()
-        .map(|v| if v.is_empty() { None } else { Some(signature(v, &planes)) })
+        .map(|v| {
+            // A zero vector scores zero against every candidate, even with unequal lengths.
+            if v.is_empty() || (threshold > 0.0 && v.iter().all(|&x| x == 0.0)) {
+                None
+            } else {
+                Some(signature(v, &planes))
+            }
+        })
         .collect();
 
     let mut uf = UnionFind::new(n);
@@ -83,6 +90,7 @@ pub fn sim_dup_drop_indices(vecs: &[Vec<f32>], texts: &[String], threshold: f64)
             continue;
         }
         for a in 0..members.len() {
+            let mut connected = true;
             for b in (a + 1)..members.len() {
                 let (i, j) = (members[a], members[b]);
                 if uf.find(i) == uf.find(j) {
@@ -90,7 +98,13 @@ pub fn sim_dup_drop_indices(vecs: &[Vec<f32>], texts: &[String], threshold: f64)
                 }
                 if cosine(&vecs[i], &vecs[j]) as f64 >= threshold {
                     uf.union(i, j);
+                } else {
+                    connected = false;
                 }
+            }
+            // Every remaining pair now shares a component if this row linked them all.
+            if connected {
+                break;
             }
         }
     }
@@ -183,6 +197,33 @@ mod tests {
         assert!(drop.contains(&0));
         assert!(!drop.contains(&1));
         assert!(!drop.contains(&2)); // orthogonal survives
+    }
+
+    #[test]
+    fn keeps_the_first_longest_text_across_a_chain_of_matches() {
+        let vecs = vec![v(1.0, 0.0), v(1.0, 0.01), v(1.0, 0.02), v(1.0, 0.02)];
+        let texts = ["短", "x", "abc", "def"].map(String::from);
+        // The first and last vectors only connect through the second.
+        assert_eq!(
+            sim_dup_drop_indices(&vecs, &texts, 0.9999),
+            HashSet::from([0, 1, 3])
+        );
+    }
+
+    #[test]
+    fn zero_vectors_match_only_at_nonpositive_thresholds() {
+        let vecs = vec![vec![-0.0], v(0.0, 0.0), vec![]];
+        let texts = ["a", "longer", "empty"].map(String::from);
+        assert_eq!(sim_dup_drop_indices(&vecs, &texts, 0.1), HashSet::new());
+        assert_eq!(sim_dup_drop_indices(&vecs, &texts, 0.0), HashSet::from([0]));
+        assert_eq!(
+            sim_dup_drop_indices(&vecs, &texts, -0.1),
+            HashSet::from([0])
+        );
+        assert_eq!(
+            sim_dup_drop_indices(&vecs, &texts, f64::NAN),
+            HashSet::new()
+        );
     }
 
     #[test]
