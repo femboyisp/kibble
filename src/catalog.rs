@@ -86,15 +86,20 @@ pub fn classify(doc: &Document, taxonomy: &Taxonomy, overrides: &Overrides) -> C
     classify_with_fallback(doc, taxonomy, overrides, None)
 }
 
-/// Classify `doc`, using `fallback_role` as the role when the taxonomy has no source_default
-/// for `doc.source` (per-doc overrides and source_defaults still take precedence).
-pub fn classify_with_fallback(doc: &Document, taxonomy: &Taxonomy, overrides: &Overrides, fallback_role: Option<&str>) -> CatalogEntry {
-    let default = taxonomy.source_defaults.get(&doc.source);
-    let mut role = default
-        .map(|d| d.role.clone())
-        .or_else(|| fallback_role.map(|r| r.to_string()))
-        .unwrap_or_else(|| if doc.is_reference { "reference".to_string() } else { "style".to_string() });
-    let mut topics: Vec<String> = default.map(|d| d.topics.clone()).unwrap_or_default();
+fn classify_topics(
+    doc: &Document,
+    taxonomy: &Taxonomy,
+    default: Option<&SourceDefault>,
+    doc_override: Option<&Override>,
+) -> Vec<String> {
+    // An explicit list replaces both source defaults and keyword matches, even when empty.
+    if let Some(topics) = doc_override.and_then(|ov| ov.topics.as_ref()) {
+        return topics.clone();
+    }
+    let mut topics = default.map(|d| d.topics.clone()).unwrap_or_default();
+    if taxonomy.topics.is_empty() {
+        return topics;
+    }
 
     // Keyword scan over title + first 8000 chars of text.
     let hay = {
@@ -117,18 +122,27 @@ pub fn classify_with_fallback(doc: &Document, taxonomy: &Taxonomy, overrides: &O
     for topic in matched {
         topics.push(topic.clone());
     }
+    topics
+}
 
+/// Classify `doc`, using `fallback_role` as the role when the taxonomy has no source_default
+/// for `doc.source` (per-doc overrides and source_defaults still take precedence).
+pub fn classify_with_fallback(doc: &Document, taxonomy: &Taxonomy, overrides: &Overrides, fallback_role: Option<&str>) -> CatalogEntry {
+    let default = taxonomy.source_defaults.get(&doc.source);
+    let doc_override = overrides.0.get(&doc.doc_id);
+    let topics = classify_topics(doc, taxonomy, default, doc_override);
+    let mut role = default
+        .map(|d| d.role.clone())
+        .or_else(|| fallback_role.map(|r| r.to_string()))
+        .unwrap_or_else(|| if doc.is_reference { "reference".to_string() } else { "style".to_string() });
     let mut lora_bucket = lora_bucket_for(&role);
     let mut rag = matches!(role.as_str(), "reference" | "code" | "knowledge" | "craft" | "style");
 
-    if let Some(ov) = overrides.0.get(&doc.doc_id) {
+    if let Some(ov) = doc_override {
         if let Some(r) = &ov.role {
             role = r.clone();
             lora_bucket = lora_bucket_for(&role);
             rag = matches!(role.as_str(), "reference" | "code" | "knowledge" | "craft" | "style");
-        }
-        if let Some(t) = &ov.topics {
-            topics = t.clone();
         }
         if let Some(lb) = &ov.lora_bucket {
             lora_bucket = lb.clone();
@@ -180,6 +194,7 @@ mod tests {
         let overrides = Overrides(HashMap::new());
         let entry = classify(&doc("twitter", false, "lol meme"), &tax, &overrides);
         assert_eq!(entry.role, "style");
+        assert_eq!(entry.topics, ["humor"]);
         assert_eq!(entry.lora_bucket, "style");
         assert!(entry.rag);
     }
@@ -200,6 +215,42 @@ mod tests {
         let entry = classify(&doc("web", false, "a ransomware writeup"), &tax, &overrides);
         assert_eq!(entry.lora_bucket, "reference"); // craft -> reference
         assert!(entry.topics.contains(&"security".to_string()));
+    }
+
+    #[test]
+    fn explicit_topics_replace_defaults_and_matches_even_when_empty() {
+        let tax = Taxonomy {
+            topics: HashMap::from([(
+                "match".into(),
+                TopicDef {
+                    keywords: vec!["猫".into()],
+                },
+            )]),
+            source_defaults: HashMap::from([(
+                "web".into(),
+                SourceDefault {
+                    role: "style".into(),
+                    topics: vec!["default".into()],
+                },
+            )]),
+        };
+        let document = doc("web", false, "猫");
+        for (topics, expected) in [
+            (None, vec!["default", "match"]),
+            (Some(vec![]), vec![]),
+            (Some(vec!["manual".into()]), vec!["manual"]),
+        ] {
+            let ov = Override {
+                role: Some("code".into()),
+                topics,
+                ..Override::default()
+            };
+            let overrides = Overrides(HashMap::from([(document.doc_id.clone(), ov)]));
+            let entry = classify(&document, &tax, &overrides);
+            assert_eq!(entry.topics, expected);
+            assert_eq!(entry.role, "code");
+            assert_eq!(entry.chars, 1);
+        }
     }
 
     #[test]
