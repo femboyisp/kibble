@@ -1,6 +1,20 @@
 use crate::config::{load_config, PackConfig, PathsConfig};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+
+fn copy_entry(source: impl Read, size: u64, zip: &mut impl Write) -> io::Result<()> {
+    // Bound the read even if the archive itself appears in the input tree.
+    let mut entry = source.take(size);
+    let copied = io::copy(&mut entry, zip)?;
+    entry.set_limit(1);
+    if copied != size || io::copy(&mut entry, &mut io::sink())? != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file size changed during packing",
+        ));
+    }
+    Ok(())
+}
 
 fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
     zip: &mut zip::ZipWriter<W>,
@@ -17,8 +31,9 @@ fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
             add_dir_to_zip(zip, base, &path, opts)?;
         } else {
             zip.start_file(rel, opts).map_err(|e| std::io::Error::other(e.to_string()))?;
-            let bytes = std::fs::read(&path)?;
-            zip.write_all(&bytes)?;
+            let file = std::fs::File::open(&path)?;
+            let size = file.metadata()?.len();
+            copy_entry(file, size, zip)?;
         }
     }
     Ok(())
@@ -187,13 +202,49 @@ mod tests {
     }
 
     #[test]
+    fn copy_entry_retries_interrupted_growth_probe() {
+        struct Probe(u8);
+
+        impl Read for Probe {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0 > 1 {
+                    return Ok(0);
+                }
+                Err(io::ErrorKind::Interrupted.into())
+            }
+        }
+
+        let mut probe = Probe(0);
+        let source = b"abc".as_slice().chain(&mut probe);
+        let mut output = Vec::new();
+        copy_entry(source, 3, &mut output).expect("retry interrupted probe");
+        assert_eq!(probe.0, 2);
+        assert_eq!(output, b"abc");
+    }
+
+    #[test]
+    fn copy_entry_rejects_short_and_growing_inputs() {
+        for input in [b"ab".as_slice(), b"abcdef".as_slice()] {
+            let mut source = input;
+            let mut output = Vec::new();
+            let err = copy_entry(&mut source, 3, &mut output).expect_err("size mismatch");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(output, &input[..input.len().min(3)]);
+            assert_eq!(source, &input[input.len().min(4)..]);
+        }
+    }
+
+    #[test]
     fn zip_dir_creates_archive_with_entries() {
         use std::fs;
         let root = std::env::temp_dir().join(format!("kibble_zip_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let src = root.join("bundle");
         fs::create_dir_all(src.join("full")).unwrap();
-        fs::write(src.join("full/train.jsonl"), "{}\n").unwrap();
+        let rows = "{\"text\":\"猫\"}\n".repeat(10_000);
+        fs::write(src.join("full/train.jsonl"), &rows).expect("write multi-buffer input");
+        fs::write(src.join("full/empty.txt"), []).expect("write empty input");
         fs::write(src.join("README.txt"), "hi").unwrap();
         let zip_path = root.join("out.zip");
 
@@ -207,6 +258,17 @@ mod tests {
             .collect();
         assert!(names.iter().any(|n| n.ends_with("full/train.jsonl")));
         assert!(names.iter().any(|n| n.ends_with("README.txt")));
+        let mut actual = Vec::new();
+        archive
+            .by_name("bundle/full/train.jsonl")
+            .expect("nested split")
+            .read_to_end(&mut actual)
+            .expect("decompress split");
+        assert_eq!(actual, rows.as_bytes());
+        let empty = archive
+            .by_name("bundle/full/empty.txt")
+            .expect("empty file");
+        assert_eq!(empty.size(), 0);
     }
 
     #[test]
