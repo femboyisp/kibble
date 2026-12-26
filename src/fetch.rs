@@ -623,6 +623,35 @@ pub async fn acquire_dataset(
     Ok((FetchResult { handler: "hf-dataset".to_string(), files, bytes }, report, source_branch))
 }
 
+fn write_jsonl_chunk(
+    file: &mut impl std::io::Write,
+    pending: &mut Vec<u8>,
+    chunk: &[u8],
+    remaining: usize,
+) -> std::io::Result<usize> {
+    // Scan only new bytes. Keep the unfinished row out of the file if the transfer fails.
+    let mut lines = 0;
+    let mut end = 0;
+    for (i, &byte) in chunk.iter().enumerate() {
+        if byte == b'\n' {
+            lines += 1;
+            end = i + 1;
+            if lines == remaining {
+                break;
+            }
+        }
+    }
+    if end > 0 {
+        file.write_all(pending)?;
+        pending.clear();
+        file.write_all(&chunk[..end])?;
+    }
+    if lines < remaining {
+        pending.extend_from_slice(&chunk[end..]);
+    }
+    Ok(lines)
+}
+
 /// Stream a jsonl file, writing only the first `max_rows` complete lines to `dest`, then stop the
 /// HTTP transfer (drops the response). Returns the number of lines written. A final line with no
 /// trailing newline is captured if the stream ends before `max_rows` is reached. `max_bytes` caps
@@ -651,8 +680,8 @@ pub async fn download_jsonl_sampled(
         .map_err(|e| std::io::Error::other(format!("download failed for {url}: {e}")))?;
     let mut lines = 0usize;
     let mut total: u64 = 0;
-    let mut buf: Vec<u8> = Vec::new();
-    'outer: loop {
+    let mut pending = Vec::new();
+    while lines < max_rows {
         let chunk = resp
             .chunk()
             .await
@@ -662,19 +691,11 @@ pub async fn download_jsonl_sampled(
         if total > max_bytes {
             return Err(std::io::Error::other(format!("{url}: download exceeded max_bytes {max_bytes}")));
         }
-        buf.extend_from_slice(&chunk);
-        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = buf.drain(..=pos).collect(); // includes the '\n'
-            file.write_all(&line)?;
-            lines += 1;
-            if lines >= max_rows {
-                break 'outer;
-            }
-        }
+        lines += write_jsonl_chunk(&mut file, &mut pending, &chunk, max_rows - lines)?;
     }
     // trailing line with no newline (stream ended first) — only real content, not stray whitespace
-    if lines < max_rows && buf.iter().any(|&b| !b.is_ascii_whitespace()) {
-        file.write_all(&buf)?;
+    if lines < max_rows && pending.iter().any(|&b| !b.is_ascii_whitespace()) {
+        file.write_all(&pending)?;
         file.write_all(b"\n")?;
         lines += 1;
     }
@@ -1629,6 +1650,39 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn jsonl_chunks_preserve_split_rows_and_stop_at_the_cap() {
+        let body = "\"猫\"\r\n\n42\nextra\n".as_bytes();
+        for width in 1..=body.len() {
+            let mut file = Vec::new();
+            let mut pending = Vec::new();
+            let mut lines = 0;
+            for chunk in body.chunks(width) {
+                lines += write_jsonl_chunk(&mut file, &mut pending, chunk, 3 - lines)
+                    .expect("writing to a vector succeeds");
+                if lines == 3 {
+                    break;
+                }
+            }
+            assert_eq!(file, "\"猫\"\r\n\n42\n".as_bytes());
+            assert!(pending.is_empty(), "discard the suffix at the row limit");
+        }
+    }
+
+    #[test]
+    fn jsonl_chunks_hold_back_incomplete_rows() {
+        let mut file = Vec::new();
+        let mut pending = Vec::new();
+        let n = write_jsonl_chunk(&mut file, &mut pending, b"1\n2\npar", 5)
+            .expect("writing complete rows succeeds");
+        assert_eq!(n, 2);
+        let n = write_jsonl_chunk(&mut file, &mut pending, b"tial", 3)
+            .expect("buffering another fragment succeeds");
+        assert_eq!(n, 0);
+        assert_eq!(file, b"1\n2\n");
+        assert_eq!(pending, b"partial");
     }
 
     #[tokio::test]
