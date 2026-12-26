@@ -15,20 +15,14 @@ fn fnv1a(s: &str) -> u64 {
 
 /// Character k-shingles (hashed). Empty → no shingles.
 fn shingles(key: &str, k: usize) -> Vec<u64> {
-    let chars: Vec<char> = key.chars().collect();
-    let mut out = Vec::new();
-    if chars.is_empty() || chars.len() < k {
-        if chars.is_empty() {
-            return out;
-        }
-        // fewer chars than k → hash the whole string
-        out.push(fnv1a(key));
-        return out;
-    }
-    for i in 0..=(chars.len() - k) {
-        let shingle: String = chars[i..i + k].iter().collect();
-        out.push(fnv1a(&shingle));
-    }
+    // Pair UTF-8 boundaries k characters apart. The final boundary also
+    // gives a single whole-key shingle when the key is shorter than k.
+    let starts = key.char_indices().map(|(i, _)| i);
+    let ends = starts.clone().skip(k).chain([key.len()]);
+    let mut out: Vec<_> = starts
+        .zip(ends)
+        .map(|(start, end)| fnv1a(&key[start..end]))
+        .collect();
     out.sort_unstable();
     out.dedup();
     out
@@ -87,9 +81,26 @@ impl UnionFind {
 }
 
 pub fn near_dup_drop_indices(keys: &[String], threshold: f64, shingle_size: usize) -> HashSet<usize> {
+    if threshold.is_nan() || threshold > 1.0 {
+        return HashSet::new();
+    }
+
     let n = keys.len();
     let k = shingle_size.max(1);
-    let sigs: Vec<Option<[u64; N_PERM]>> = keys.iter().map(|key| signature(&shingles(key, k))).collect();
+    // Identical nonempty answers match each other and have the same neighbours
+    // in every band. Only the first needs a signature and a place in the buckets.
+    let mut seen = HashSet::new();
+    let mut dropped = HashSet::new();
+    let mut sigs = Vec::with_capacity(n);
+    for (i, key) in keys.iter().enumerate() {
+        if !key.is_empty() && !seen.insert(key.as_str()) {
+            dropped.insert(i);
+            sigs.push(None);
+        } else {
+            sigs.push(signature(&shingles(key, k)));
+        }
+    }
+    drop(seen);
 
     let mut buckets: HashMap<(usize, [u64; ROWS_PER_BAND]), Vec<usize>> = HashMap::new();
     for (idx, sig) in sigs.iter().enumerate() {
@@ -116,23 +127,13 @@ pub fn near_dup_drop_indices(keys: &[String], threshold: f64, shingle_size: usiz
         }
     }
 
-    // keep the lowest index per component; drop the rest
-    let mut root_min: HashMap<usize, usize> = HashMap::new();
-    for (i, sig) in sigs.iter().enumerate().take(n) {
-        if sig.is_none() { continue; }
-        let r = uf.find(i);
-        let e = root_min.entry(r).or_insert(i);
-        if i < *e { *e = i; }
-    }
-    let mut drop = HashSet::new();
-    for (i, sig) in sigs.iter().enumerate().take(n) {
-        if sig.is_none() { continue; }
-        let r = uf.find(i);
-        if root_min[&r] != i {
-            drop.insert(i);
+    // UnionFind always keeps the lowest index as the root.
+    for i in 0..n {
+        if uf.find(i) != i {
+            dropped.insert(i);
         }
     }
-    drop
+    dropped
 }
 
 pub fn near_match_count(base: &[String], query: &[String], threshold: f64, shingle_size: usize) -> usize {
@@ -180,6 +181,15 @@ mod tests {
     fn s(x: &str) -> String { x.to_string() }
 
     #[test]
+    fn shingles_count_characters_across_utf8_boundaries() {
+        let mut expected = vec![fnv1a("a猫"), fnv1a("猫🌱"), fnv1a("🌱a")];
+        expected.sort_unstable();
+        assert_eq!(shingles("a猫🌱a猫", 2), expected);
+        assert_eq!(shingles("猫🌱", 3), [fnv1a("猫🌱")]);
+        assert!(shingles("", 2).is_empty());
+    }
+
+    #[test]
     fn drops_near_identical_keeps_first() {
         // three near-identical long sentences (one word changed) + one distinct
         let a = "the quick brown fox jumps over the lazy dog in the meadow at dawn every single morning";
@@ -191,6 +201,12 @@ mod tests {
         // a,b,c cluster → keep index 0, drop 1 and 2; d distinct → kept
         assert!(drop.contains(&1) && drop.contains(&2));
         assert!(!drop.contains(&0) && !drop.contains(&3));
+
+        let repeated = [s(""), s(a), s(a), s(b), s(d), s(b), s(c)];
+        assert_eq!(
+            near_dup_drop_indices(&repeated, 0.6, 5),
+            HashSet::from([2, 3, 5, 6])
+        );
     }
 
     #[test]
@@ -209,6 +225,14 @@ mod tests {
         let drop = near_dup_drop_indices(&keys, 0.85, 5);
         assert_eq!(drop.len(), 1);
         assert!(drop.contains(&1));
+    }
+
+    #[test]
+    fn repeated_answers_respect_threshold_and_skip_empty_keys() {
+        let keys = [s(""), s("猫"), s(""), s("猫"), s("猫")];
+        assert_eq!(near_dup_drop_indices(&keys, 1.0, 5), HashSet::from([3, 4]));
+        assert!(near_dup_drop_indices(&keys, 1.1, 5).is_empty());
+        assert!(near_dup_drop_indices(&keys, f64::NAN, 5).is_empty());
     }
 
     #[test]
