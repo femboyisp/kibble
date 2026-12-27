@@ -136,14 +136,26 @@ pub fn near_dup_drop_indices(keys: &[String], threshold: f64, shingle_size: usiz
     dropped
 }
 
-pub fn near_match_count(base: &[String], query: &[String], threshold: f64, shingle_size: usize) -> usize {
+/// Counts query rows that have at least one near match in the base.
+pub fn near_match_count(
+    base: &[String],
+    query: &[String],
+    threshold: f64,
+    shingle_size: usize,
+) -> usize {
     let k = shingle_size.max(1);
-    let base_sigs: Vec<Option<[u64; N_PERM]>> = base.iter().map(|s| signature(&shingles(s, k))).collect();
+    // Repeated base answers have identical candidates. Each query still counts separately.
+    let mut seen = HashSet::new();
+    let base_sigs: Vec<_> = base
+        .iter()
+        .filter(|s| seen.insert(s.as_str()))
+        .filter_map(|s| signature(&shingles(s, k)))
+        .collect();
+    drop(seen);
 
     // LSH-index base by band buckets.
     let mut buckets: HashMap<(usize, [u64; ROWS_PER_BAND]), Vec<usize>> = HashMap::new();
     for (idx, sig) in base_sigs.iter().enumerate() {
-        let Some(sig) = sig else { continue };
         for band in 0..BANDS {
             let mut bkey = [0u64; ROWS_PER_BAND];
             bkey.copy_from_slice(&sig[band * ROWS_PER_BAND..(band + 1) * ROWS_PER_BAND]);
@@ -160,11 +172,9 @@ pub fn near_match_count(base: &[String], query: &[String], threshold: f64, shing
             bkey.copy_from_slice(&qsig[band * ROWS_PER_BAND..(band + 1) * ROWS_PER_BAND]);
             if let Some(cands) = buckets.get(&(band, bkey)) {
                 for &bi in cands {
-                    if let Some(bsig) = &base_sigs[bi] {
-                        if jaccard_est(&qsig, bsig) >= threshold {
-                            matched = true;
-                            break 'bands;
-                        }
+                    if jaccard_est(&qsig, &base_sigs[bi]) >= threshold {
+                        matched = true;
+                        break 'bands;
                     }
                 }
             }
@@ -253,6 +263,17 @@ mod tests {
             s("astronomy galaxies nebulae and the steadily expanding universe across deep cosmic time"), // exact base[1]
         ];
         assert_eq!(near_match_count(&base, &query, 0.6, 5), 2);
+    }
+
+    #[test]
+    fn repeated_base_answers_do_not_collapse_query_rows() {
+        let text = "the quick brown fox jumps over the lazy dog in the meadow at dawn each morning";
+        let near = "the quick brown fox jumps over the lazy dog in the meadow at dusk each morning";
+        let base = [s(""), s(text), s("猫"), s(text), s("")];
+        let query = [s(""), s(near), s("猫"), s(near), s("unrelated")];
+        assert_eq!(near_match_count(&base, &query, 0.6, 5), 3);
+        assert_eq!(near_match_count(&base, &query, 1.0, 5), 1);
+        assert_eq!(near_match_count(&base, &query, 1.1, 5), 0);
     }
 
     #[test]
