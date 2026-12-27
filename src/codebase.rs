@@ -128,7 +128,13 @@ pub fn scan_codebase(source: &SourceConfig, root: &Path) -> std::io::Result<Code
             Err(_) => continue,
         };
         let trimmed = raw.trim();
-        if trimmed.chars().filter(|c| !c.is_whitespace()).count() < MIN_CODE_CHARS {
+        if trimmed
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .take(MIN_CODE_CHARS)
+            .count()
+            < MIN_CODE_CHARS
+        {
             continue;
         }
         if !is_mostly_text(trimmed) {
@@ -237,6 +243,13 @@ mod tests {
         assert_eq!(row.messages[2].role, "assistant");
         assert!(row.messages[2].content.contains("```rust"));
         assert!(row.messages[2].content.contains("// src/main.rs"));
+
+        for (chars, expected_files) in [(39, 0), (40, 1), (41, 1)] {
+            let body = "λ \t\u{2003}".repeat(chars);
+            fs::write(root.join("src/main.rs"), body).expect("write Unicode source");
+            let load = scan_codebase(&source, &root).expect("scan Unicode source");
+            assert_eq!(load.files, expected_files, "{chars} non-whitespace scalars");
+        }
     }
 
     #[test]
