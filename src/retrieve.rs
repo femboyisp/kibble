@@ -33,6 +33,22 @@ pub fn rrf_fuse(rankings: &[Vec<usize>], rrf_k: f32, k: usize) -> Vec<(usize, f3
     out
 }
 
+fn fuse_search(rankings: &mut [Vec<usize>], rrf_k: f32, k: usize) -> Vec<(usize, f32)> {
+    if k == 0 {
+        return Vec::new();
+    }
+
+    // BM25 emits each chunk once. With positive rrf_k its reciprocal scores
+    // never increase, but f32 ties across the cutoff need the chunk ID tiebreak.
+    if let [lexical] = rankings {
+        let score = |rank: usize| 1.0 / (rrf_k + rank as f32);
+        if k < lexical.len() && rrf_k.is_finite() && rrf_k > 0.0 && score(k - 1) > score(k) {
+            lexical.truncate(k);
+        }
+    }
+    rrf_fuse(rankings, rrf_k, k)
+}
+
 /// Chunk indices ordered by cosine similarity of their vectors to the query.
 pub async fn semantic_ranks<E: Embedder>(
     embedder: &E,
@@ -111,7 +127,7 @@ pub async fn search(repo_root: &Path, query: &str, k: usize) -> io::Result<Vec<H
         }
     }
 
-    let fused = rrf_fuse(&rankings, cfg.index.rrf_k, k);
+    let fused = fuse_search(&mut rankings, cfg.index.rrf_k, k);
     Ok(fused.into_iter().map(|(idx, score)| Hit { score, chunk: chunks[idx].clone() }).collect())
 }
 
@@ -119,6 +135,25 @@ pub async fn search(repo_root: &Path, query: &str, k: usize) -> io::Result<Vec<H
 mod tests {
     use super::*;
     use crate::embed::StubEmbedder;
+
+    #[test]
+    fn lexical_fusion_matches_full_ranking() {
+        // At 2^24 the first two ranks tie, so chunk 1 beats chunk 3 even for k=1.
+        for rrf_k in [60.0, 16_777_216.0, 0.0, -1.0, f32::INFINITY] {
+            for k in [0, 1, 2, 4, usize::MAX] {
+                let mut rankings = [vec![3, 1, 2, 0]];
+                let expected = rrf_fuse(&rankings, rrf_k, k);
+                assert_eq!(fuse_search(&mut rankings, rrf_k, k), expected, "{rrf_k}, {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn hybrid_fusion_keeps_lexical_matches_below_cutoff() {
+        let mut rankings = [vec![0, 1, 2], vec![2, 1]];
+        let expected = rrf_fuse(&rankings, 60.0, 1);
+        assert_eq!(fuse_search(&mut rankings, 60.0, 1), expected);
+    }
 
     #[test]
     fn rrf_prefers_chunk_high_in_both() {
