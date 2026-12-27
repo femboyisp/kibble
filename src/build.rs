@@ -1,4 +1,4 @@
-use crate::catalog::{classify, classify_with_fallback, load_overrides, load_taxonomy, CatalogEntry};
+use crate::catalog::{load_overrides, load_taxonomy, CatalogEntry, Classifier};
 use crate::codebase::scan_codebase;
 pub(crate) use crate::clean::clean_text;
 use crate::config::{detect_type, load_config, SourceType};
@@ -319,13 +319,14 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
     };
     let taxonomy = load_taxonomy(&data_root.join("catalog/taxonomy.yaml"));
     let overrides = load_overrides(&data_root.join("catalog/overrides.json"));
+    let classifier = Classifier::new(&taxonomy, &overrides);
 
     let docs = load_raw_docs(&raw_root)?;
 
     let mut all_rows: Vec<RowWithMeta> = Vec::new();
     let mut entries: Vec<CatalogEntry> = Vec::new();
     for doc in &docs {
-        let entry = classify(doc, &taxonomy, &overrides);
+        let entry = classifier.classify(doc, None);
         for row in doc_to_rows(doc) {
             all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: doc.source.clone(), raw: false });
         }
@@ -350,7 +351,12 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 let load = load_dataset_rows(&resolved_source)
                     .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
                 source_meta.push((source.source_name(), load.resolved_path.display().to_string(), load.skipped));
-                entries.extend(synth_entries_from_rows(&load.rows, &source.source_name(), None, &taxonomy, &overrides));
+                entries.extend(synth_entries_from_rows(
+                    &load.rows,
+                    &source.source_name(),
+                    None,
+                    &classifier,
+                ));
                 let raw = source.preserve_code.unwrap_or(false);
                 for (id, row) in load.rows {
                     all_rows.push(RowWithMeta { row, doc_id: id, source: source.source_name(), raw });
@@ -376,7 +382,12 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 let load = scan_codebase(source, &scan_dir)
                     .map_err(|e| std::io::Error::new(e.kind(), format!("source '{}': {e}", source.source_name())))?;
                 source_meta.push((source.source_name(), scan_dir.display().to_string(), 0));
-                entries.extend(synth_entries_from_rows(&load.rows, &source.source_name(), Some("code"), &taxonomy, &overrides));
+                entries.extend(synth_entries_from_rows(
+                    &load.rows,
+                    &source.source_name(),
+                    Some("code"),
+                    &classifier,
+                ));
                 for (id, row) in load.rows {
                     all_rows.push(RowWithMeta { row, doc_id: id, source: source.source_name(), raw: true });
                 }
@@ -397,7 +408,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 for row in doc_to_rows(&doc) {
                     all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                 }
-                entries.push(classify(&doc, &taxonomy, &overrides));
+                entries.push(classifier.classify(&doc, None));
                 source_meta.push((name, source.path.clone(), 0));
             }
             SourceType::Files => {
@@ -431,7 +442,7 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                     for row in doc_to_rows(&doc) {
                         all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                     }
-                    entries.push(classify(&doc, &taxonomy, &overrides));
+                    entries.push(classifier.classify(&doc, None));
                 }
                 source_meta.push((name, dir.display().to_string(), 0));
             }
@@ -455,12 +466,13 @@ pub async fn run_build(repo_root: &Path) -> std::io::Result<BuildStats> {
                 for row in doc_to_rows(&doc) {
                     all_rows.push(RowWithMeta { row, doc_id: doc.doc_id.clone(), source: name.clone(), raw: false });
                 }
-                entries.push(classify(&doc, &taxonomy, &overrides));
+                entries.push(classifier.classify(&doc, None));
                 source_meta.push((name, file.display().to_string(), 0));
             }
         }
     }
 
+    drop(classifier);
     let mut dropped_semantic_duplicates = 0usize;
     if cfg.curate.semantic_dedup && !cfg.understand.embed.base_url.is_empty() {
         let texts: Vec<String> = all_rows.iter().map(|rm| answer_key(&rm.row, rm.raw)).collect();
@@ -625,8 +637,7 @@ fn synth_entries_from_rows(
     rows: &[(String, Row)],
     source: &str,
     fallback_role: Option<&str>,
-    taxonomy: &crate::catalog::Taxonomy,
-    overrides: &crate::catalog::Overrides,
+    classifier: &Classifier<'_>,
 ) -> Vec<CatalogEntry> {
     let mut order: Vec<String> = Vec::new();
     let mut texts: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -652,7 +663,7 @@ fn synth_entries_from_rows(
                 title: doc_id,
                 is_reference: false,
             };
-            classify_with_fallback(&doc, taxonomy, overrides, fallback_role)
+            classifier.classify(&doc, fallback_role)
         })
         .collect()
 }
@@ -1380,13 +1391,14 @@ name = \"repo\"
         ];
         let tax = crate::catalog::load_taxonomy(std::path::Path::new("/nonexistent-kibble-tax"));
         let ov = crate::catalog::Overrides::default();
-        let entries = synth_entries_from_rows(&rows, "ds", None, &tax, &ov);
+        let classifier = Classifier::new(&tax, &ov);
+        let entries = synth_entries_from_rows(&rows, "ds", None, &classifier);
         assert_eq!(entries.len(), 2, "one entry per distinct doc_id");
         assert_eq!(entries[0].doc_id, "d1");   // first-seen order
         assert_eq!(entries[0].source, "ds");
         assert_eq!(entries[0].chars, "q1\na1\na2".chars().count(), "system excluded, contents joined");
         // fallback role applies when the taxonomy has no source_default for this source
-        let code = synth_entries_from_rows(&rows, "cb", Some("code"), &tax, &ov);
+        let code = synth_entries_from_rows(&rows, "cb", Some("code"), &classifier);
         assert_eq!(code[0].role, "code");
     }
 
