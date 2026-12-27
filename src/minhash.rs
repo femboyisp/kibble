@@ -268,7 +268,10 @@ mod tests {
     fn one_signature_mismatch_matches_at_the_boundary_only() {
         let keys = [s("abcdefghijklmnopq"), s("abcdefghijklmnopqw")];
         let boundary = 63.0 / 64.0;
-        assert_eq!(near_dup_drop_indices(&keys, boundary, 1), HashSet::from([1]));
+        assert_eq!(
+            near_dup_drop_indices(&keys, boundary, 1),
+            HashSet::from([1])
+        );
         assert!(
             near_dup_drop_indices(&keys, boundary + f64::EPSILON, 1).is_empty(),
             "one differing position must prevent a strict match"
