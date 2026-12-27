@@ -102,6 +102,7 @@ pub fn detect_schema(sample: &[Value], override_map: Option<&ColumnMap>) -> Sche
 
 use crate::build::{Msg, Row};
 use crate::clean::clean_text;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -268,12 +269,7 @@ pub fn collect_data_files(raw_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn tally(drops: Vec<DropReason>) -> Vec<(DropReason, usize)> {
-    use std::collections::HashMap;
-    let mut counts: HashMap<DropReason, usize> = HashMap::new();
-    for d in drops {
-        *counts.entry(d).or_insert(0) += 1;
-    }
+fn tally(counts: HashMap<DropReason, usize>) -> Vec<(DropReason, usize)> {
     let mut v: Vec<(DropReason, usize)> = counts.into_iter().collect();
     v.sort_by_key(|b| std::cmp::Reverse(b.1));
     v
@@ -328,31 +324,44 @@ pub fn normalize_dataset(
     let mut writer = std::io::BufWriter::new(std::fs::File::create(out_file)?);
     let mut rows_in = 0usize;
     let mut rows_out = 0usize;
-    let mut drops: Vec<DropReason> = Vec::new();
-    'files: for f in &data_files {
-        let records = match crate::records::read_records(f, None) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("kibble: skipping unreadable data file {}: {e}", f.display());
-                continue;
+    let mut drops = HashMap::new();
+    for f in &data_files {
+        // Stage accepted rows and counts until the entire file passes validation.
+        let mut rows = Vec::new();
+        let mut next_drops = drops.clone();
+        let mut next_in = rows_in;
+        let mut capped = false;
+        let result = crate::records::visit_records(f, |rec| {
+            if max_rows == Some(rows_out + rows.len()) {
+                capped = true;
+                return true;
             }
-        };
-        for rec in records {
-            if let Some(cap) = max_rows {
-                if rows_out >= cap {
-                    break 'files;
-                }
-            }
-            rows_in += 1;
+            next_in += 1;
             match map_record(&rec, &schema, override_map) {
-                Ok(row) => {
-                    let line = serde_json::to_string(&serde_json::json!({ "messages": row.messages.iter().map(|m| serde_json::json!({"role": m.role, "content": m.content})).collect::<Vec<_>>() }))?;
-                    writer.write_all(line.as_bytes())?;
-                    writer.write_all(b"\n")?;
-                    rows_out += 1;
-                }
-                Err(reason) => drops.push(reason),
+                Ok(row) => rows.push(row),
+                Err(reason) => *next_drops.entry(reason).or_insert(0) += 1,
             }
+            true
+        });
+        if let Err(e) = result {
+            eprintln!("kibble: skipping unreadable data file {}: {e}", f.display());
+            continue;
+        }
+        drops = next_drops;
+        rows_in = next_in;
+        rows_out += rows.len();
+        for row in rows {
+            let messages: Vec<_> = row
+                .messages
+                .iter()
+                .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
+                .collect();
+            let line = serde_json::to_string(&serde_json::json!({ "messages": messages }))?;
+            writer.write_all(line.as_bytes())?;
+            writer.write_all(b"\n")?;
+        }
+        if capped {
+            break;
         }
     }
     writer.flush()?;
@@ -638,6 +647,38 @@ mod tests {
         let out = raw.join("normalized").join("data.jsonl");
         let rep = normalize_dataset(&raw, &out, None, None).unwrap();
         assert!(matches!(rep.schema, Schema::Unknown(_)));
+    }
+
+    #[test]
+    fn late_error_discards_capped_rows_and_counts() -> std::io::Result<()> {
+        let raw = tmp_dir("late_error");
+        let out = raw.join("out");
+        let bad = "{\"prompt\":\"bad\",\"response\":\"x\"}\n{}\n".repeat(25);
+        std::fs::write(raw.join("a.jsonl"), format!("{bad}broken"))?;
+        std::fs::write(
+            raw.join("b.jsonl"),
+            "{}\r\n{\"prompt\":\"first\",\"response\":\"a\"}",
+        )?;
+        std::fs::write(
+            raw.join("c.jsonl"),
+            "{\"prompt\":\"second\",\"response\":\"b\"}\n{}\n",
+        )?;
+        let rep = normalize_dataset(&raw, &out, None, Some(2))?;
+        assert_eq!((rep.rows_in, rep.rows_out), (3, 2));
+        assert_eq!(
+            rep.dropped,
+            [(DropReason::MissingField("prompt".into()), 1)]
+        );
+        let data = std::fs::read_to_string(&out)?;
+        let mut lines = data.lines();
+        assert!(lines.next().expect("first row").contains("first"));
+        assert!(lines.next().expect("second row").contains("second"));
+        assert_eq!(lines.next(), None);
+
+        let empty = normalize_dataset(&raw, &out, None, Some(0))?;
+        assert_eq!((empty.rows_in, empty.rows_out), (0, 0));
+        assert!(!out.exists());
+        Ok(())
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! is format-agnostic.
 
 use serde_json::Value;
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
 pub enum RecordFormat {
@@ -22,9 +23,19 @@ pub fn detect_format(path: &Path) -> RecordFormat {
 
 /// Read up to `limit` records (None = all) from `path`.
 pub fn read_records(path: &Path, limit: Option<usize>) -> std::io::Result<Vec<Value>> {
+    let mut out = Vec::new();
+    visit_records(path, |record| {
+        out.push(record);
+        out.len() < limit.unwrap_or(usize::MAX)
+    })?;
+    Ok(out)
+}
+
+/// Return false to stop sampling. Discard all visited records if the file fails.
+pub(crate) fn visit_records(path: &Path, visit: impl FnMut(Value) -> bool) -> io::Result<()> {
     match detect_format(path) {
-        RecordFormat::Jsonl => read_jsonl(path, limit),
-        RecordFormat::Parquet => read_parquet(path, limit),
+        RecordFormat::Jsonl => read_jsonl(path, visit),
+        RecordFormat::Parquet => read_parquet(path, visit),
         RecordFormat::Unsupported(ext) => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("unsupported record format: .{ext} ({})", path.display()),
@@ -32,26 +43,38 @@ pub fn read_records(path: &Path, limit: Option<usize>) -> std::io::Result<Vec<Va
     }
 }
 
-fn read_jsonl(path: &Path, limit: Option<usize>) -> std::io::Result<Vec<Value>> {
-    let text = std::fs::read_to_string(path)?;
-    let mut out = Vec::new();
-    for line in text.lines() {
+fn read_jsonl(path: &Path, mut visit: impl FnMut(Value) -> bool) -> io::Result<()> {
+    let mut reader = BufReader::new(std::fs::File::open(path)?);
+    let mut buffer = String::new();
+    let mut sampling = true;
+    let mut result = Ok(());
+    loop {
+        buffer.clear();
+        if reader.read_line(&mut buffer)? == 0 {
+            return result;
+        }
+        // Keep checking I/O and UTF-8 even after a sample ends or a JSON error occurs.
+        if !sampling {
+            continue;
+        }
+        let line = buffer.lines().next().expect("read a non-empty buffer");
         if line.trim().is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(line)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
-        out.push(v);
-        if let Some(n) = limit {
-            if out.len() >= n {
-                break;
+        match serde_json::from_str(line) {
+            Ok(value) => sampling = visit(value),
+            Err(e) => {
+                result = Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: {e}", path.display()),
+                ));
+                sampling = false;
             }
         }
     }
-    Ok(out)
 }
 
-fn read_parquet(path: &Path, limit: Option<usize>) -> std::io::Result<Vec<Value>> {
+fn read_parquet(path: &Path, mut visit: impl FnMut(Value) -> bool) -> io::Result<()> {
     use parquet::file::reader::{FileReader, SerializedFileReader};
     let file = std::fs::File::open(path)?;
     let reader = SerializedFileReader::new(file)
@@ -59,17 +82,13 @@ fn read_parquet(path: &Path, limit: Option<usize>) -> std::io::Result<Vec<Value>
     let iter = reader
         .get_row_iter(None)
         .map_err(|e| std::io::Error::other(format!("parquet rows {}: {e}", path.display())))?;
-    let mut out = Vec::new();
     for row in iter {
         let row = row.map_err(|e| std::io::Error::other(format!("parquet row {}: {e}", path.display())))?;
-        out.push(row.to_json_value());
-        if let Some(n) = limit {
-            if out.len() >= n {
-                break;
-            }
+        if !visit(row.to_json_value()) {
+            break;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -108,6 +127,23 @@ mod tests {
         std::fs::write(&p, "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n").unwrap();
         let recs = read_records(&p, Some(2)).unwrap();
         assert_eq!(recs.len(), 2);
+    }
+
+    #[test]
+    fn sampling_checks_utf8_but_skips_trailing_json() -> io::Result<()> {
+        let path = tmp("sample.jsonl");
+        std::fs::write(&path, "\r\n1\r\nbroken")?;
+        assert_eq!(read_records(&path, Some(0))?, [Value::from(1)]);
+        let err = read_records(&path, None).expect_err("invalid JSON");
+        let parse = serde_json::from_str::<Value>("broken").expect_err("invalid JSON");
+        assert_eq!(err.to_string(), format!("{}: {parse}", path.display()));
+
+        let mut bytes = b"1\n".repeat(50);
+        bytes.push(0xff);
+        std::fs::write(&path, bytes)?;
+        let err = read_records(&path, Some(50)).expect_err("invalid UTF-8 after sample");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        Ok(())
     }
 
     #[test]
@@ -154,5 +190,7 @@ mod tests {
         assert_eq!(recs[0]["instruction"], "q1");
         assert_eq!(recs[0]["output"], "a1");
         assert_eq!(recs[1]["instruction"], "q2");
+        let sample = read_records(&p, Some(0)).expect("read first parquet record");
+        assert_eq!(sample, recs[..1]);
     }
 }
