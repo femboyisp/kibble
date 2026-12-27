@@ -23,48 +23,59 @@ pub fn topic_from_title(title: &str) -> String {
     }
 }
 
-fn chunk_chars(chars: Vec<char>, max_chars: usize) -> Vec<String> {
-    if chars.len() <= max_chars {
-        let t: String = chars.iter().collect();
-        let t = t.trim().to_string();
-        return if t.is_empty() { vec![] } else { vec![t] };
+fn chunk_chars(mut text: &str, max_chars: usize) -> Vec<String> {
+    if max_chars == 0 {
+        return Vec::new();
     }
+    let ascii = text.is_ascii();
     let overlap = max_chars / 8;
     let mut chunks = Vec::new();
-    let mut start = 0usize;
-    while start < chars.len() {
-        let mut end = (start + max_chars).min(chars.len());
-        if end < chars.len() {
-            // Prefer a paragraph break after the halfway point.
-            let half = start + max_chars / 2;
-            let window: String = chars[start..end].iter().collect();
-            if let Some(rel) = window.rfind("\n\n") {
-                let break_at = start + window[..rel].chars().count();
-                if break_at > half {
-                    end = break_at;
-                }
+    while !text.is_empty() {
+        let byte_offset = |count: usize| {
+            if ascii {
+                count.min(text.len())
+            } else {
+                text.char_indices()
+                    .nth(count)
+                    .map_or(text.len(), |(i, _)| i)
+            }
+        };
+        let mut end = byte_offset(max_chars);
+        if end < text.len() {
+            // Prefer the last paragraph break strictly after the halfway point.
+            let search_start = byte_offset(max_chars / 2 + 1);
+            if let Some(i) = text[search_start..end].rfind("\n\n") {
+                end = search_start + i;
             }
         }
-        let piece: String = chars[start..end].iter().collect();
-        let piece = piece.trim().to_string();
+        let piece = text[..end].trim();
         if !piece.is_empty() {
-            chunks.push(piece);
+            chunks.push(piece.to_owned());
         }
-        if end >= chars.len() {
+        if end == text.len() {
             break;
         }
-        start = (end.saturating_sub(overlap)).max(start + 1);
+        // Count the overlap from the untrimmed end, even at a paragraph break.
+        let next = if ascii || overlap == 0 {
+            end - overlap
+        } else {
+            text[..end]
+                .char_indices()
+                .nth_back(overlap - 1)
+                .expect("a non-final chunk contains more than half the limit")
+                .0
+        };
+        text = &text[next..];
     }
     chunks
 }
 
 pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
-    let text = clean_text(text);
-    chunk_chars(text.chars().collect(), max_chars)
+    chunk_chars(&clean_text(text), max_chars)
 }
 
 pub fn chunk_text_raw(text: &str, max_chars: usize) -> Vec<String> {
-    chunk_chars(text.chars().collect(), max_chars)
+    chunk_chars(text, max_chars)
 }
 
 pub fn split_bucket(doc_id: &str) -> u8 {
@@ -106,6 +117,35 @@ mod tests {
         let text = format!("{para}\n\n{para}"); // ~4002 chars, one paragraph break
         let chunks = chunk_text(&text, 3500);
         assert!(chunks.len() >= 2);
+    }
+
+    #[test]
+    fn paragraph_break_must_follow_halfway_in_a_nonfinal_window() {
+        assert_eq!(chunk_text_raw("abcd\n\nefghi", 8), ["abcd\n\nef", "fghi"]);
+        assert_eq!(chunk_text("abcde\n\nfghi", 8), ["abcde", "e\n\nfghi"]);
+        assert_eq!(chunk_text_raw("abcde\n\nf", 8), ["abcde\n\nf"]);
+    }
+
+    #[test]
+    fn overlap_uses_untrimmed_character_boundaries() {
+        assert_eq!(chunk_text_raw("abcdefg hij", 8), ["abcdefg", "hij"]);
+        assert_eq!(
+            chunk_text_raw("🙂bcd\n\ne界ghi", 8),
+            ["🙂bcd\n\ne界", "界ghi"]
+        );
+        assert_eq!(
+            chunk_text_raw("abcd界\n\nfghi", 8),
+            ["abcd界", "界\n\nfghi"]
+        );
+    }
+
+    #[test]
+    fn tiny_limits_skip_empty_pieces() {
+        assert!(
+            chunk_text_raw("a 🙂", 0).is_empty(),
+            "zero limit emits no chunks"
+        );
+        assert_eq!(chunk_text_raw("a 🙂", 1), ["a", "🙂"]);
     }
 
     #[test]
