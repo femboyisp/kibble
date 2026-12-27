@@ -114,15 +114,24 @@ pub async fn chat_turn_stream<F: FnMut(&str)>(
         .map_err(|e| std::io::Error::other(format!("chat stream request: {e}")))?;
 
     let mut buf: Vec<u8> = Vec::new();
+    let mut consumed = 0;
     let mut content = String::new();
     // index -> (id, name, accumulated arguments)
     let mut tcs: std::collections::BTreeMap<usize, (String, String, String)> = std::collections::BTreeMap::new();
 
     'outer: while let Some(chunk) = resp.chunk().await.map_err(|e| std::io::Error::other(format!("chat stream body: {e}")))? {
+        // Keep the unfinished line, but only search new bytes for line endings.
+        buf.drain(..consumed);
+        consumed = 0;
+        let offset = buf.len();
         buf.extend_from_slice(&chunk);
-        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
-            let line_cow = String::from_utf8_lossy(&line_bytes);
+        for (i, &byte) in chunk.iter().enumerate() {
+            if byte != b'\n' {
+                continue;
+            }
+            let end = offset + i + 1;
+            let line_cow = String::from_utf8_lossy(&buf[consumed..end]);
+            consumed = end;
             let line = line_cow.trim();
             let Some(data) = line.strip_prefix("data:") else { continue };
             let data = data.trim();
@@ -162,7 +171,7 @@ pub async fn chat_turn_stream<F: FnMut(&str)>(
     // A non-SSE error body (e.g. mlx wrapping an HF 404 at HTTP 200) never matches a
     // `data:` line, so it sits unparsed in `buf`. If nothing streamed, surface it.
     if content.is_empty() && tcs.is_empty() {
-        let leftover = String::from_utf8_lossy(&buf);
+        let leftover = String::from_utf8_lossy(&buf[consumed..]);
         let leftover = leftover.trim();
         if !leftover.is_empty() {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(leftover) {
@@ -275,7 +284,8 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"search_corpus\",\"arguments\":\"{\\\"que\"}}]}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"ry\\\":\\\"x\\\"}\"}}]}}]}\n\n",
-            "data: [DONE]\n\n",
+            "data: [DONE]\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n",
         ).to_string();
         let base = mock_sse(body);
         let client = reqwest::Client::new();
@@ -303,6 +313,30 @@ mod tests {
         let client = reqwest::Client::new();
         let (content, _) = chat_turn_stream(&client, &base, "m", "", &[serde_json::json!({"role":"user","content":"x"})], None, Sampling::recommended(0.0, 64), |_| {}).await.unwrap();
         assert_eq!(content.as_deref(), Some("café 日本語"));
+    }
+
+    #[tokio::test]
+    async fn chat_turn_stream_handles_long_lines_and_partial_eof() {
+        let text = "日本語".repeat(32768);
+        let event = serde_json::json!({"choices": [{"delta": {"content": text}}]});
+        let body = format!(": ping\r\ndata: invalid\n\ndata: {event}\r\ndata: {event}");
+        let base = mock_sse(body);
+        let mut pieces = Vec::new();
+        let (content, calls) = chat_turn_stream(
+            &reqwest::Client::new(),
+            &base,
+            "m",
+            "",
+            &[],
+            None,
+            Sampling::recommended(0.0, 64),
+            |p| pieces.push(p.to_owned()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(content.as_ref(), Some(&text));
+        assert_eq!(pieces, [text]);
+        assert!(calls.is_empty());
     }
 
     #[tokio::test]
