@@ -102,6 +102,18 @@ pub fn near_dup_drop_indices(keys: &[String], threshold: f64, shingle_size: usiz
     }
     drop(seen);
 
+    // Above the best score with one mismatch, only identical signatures match.
+    // They share every band, so the first occurrence is the component root.
+    if threshold > (N_PERM - 1) as f64 / N_PERM as f64 {
+        let mut unique = HashSet::new();
+        for (i, sig) in sigs.iter().enumerate() {
+            if sig.as_ref().is_some_and(|sig| !unique.insert(sig)) {
+                dropped.insert(i);
+            }
+        }
+        return dropped;
+    }
+
     let mut buckets: HashMap<(usize, [u64; ROWS_PER_BAND]), Vec<usize>> = HashMap::new();
     for (idx, sig) in sigs.iter().enumerate() {
         let Some(sig) = sig else { continue }; // empty answers never cluster
@@ -243,6 +255,24 @@ mod tests {
         assert_eq!(near_dup_drop_indices(&keys, 1.0, 5), HashSet::from([3, 4]));
         assert!(near_dup_drop_indices(&keys, 1.1, 5).is_empty());
         assert!(near_dup_drop_indices(&keys, f64::NAN, 5).is_empty());
+    }
+
+    #[test]
+    fn strict_matches_keep_the_first_nonempty_signature() {
+        // Reordering characters preserves the set of single-character shingles.
+        let keys = [s(""), s("abc"), s("cba"), s("xyz"), s("abc"), s("")];
+        assert_eq!(near_dup_drop_indices(&keys, 1.0, 1), HashSet::from([2, 4]));
+    }
+
+    #[test]
+    fn one_signature_mismatch_matches_at_the_boundary_only() {
+        let keys = [s("abcdefghijklmnopq"), s("abcdefghijklmnopqw")];
+        let boundary = 63.0 / 64.0;
+        assert_eq!(near_dup_drop_indices(&keys, boundary, 1), HashSet::from([1]));
+        assert!(
+            near_dup_drop_indices(&keys, boundary + f64::EPSILON, 1).is_empty(),
+            "one differing position must prevent a strict match"
+        );
     }
 
     #[test]
