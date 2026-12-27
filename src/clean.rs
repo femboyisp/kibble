@@ -42,7 +42,30 @@ fn strip_invisible(input: &str) -> String {
         .collect()
 }
 
+// Bound the extra scan when a match near the end forces a second pass.
+const MAX_FAST_PATH_BYTES: usize = 4 * 1024;
+
+// Every removable token contains /, @, # or $. Restrict the shortcut to
+// printable ASCII so spaces are the only whitespace and nothing is invisible.
+fn is_clean_ascii_line(input: &str) -> bool {
+    let mut after_space = false;
+    for byte in input.bytes() {
+        match byte {
+            b'/' | b'@' | b'#' | b'$' | b'(' | b'[' | b'{' => return false,
+            b' ' | b',' | b'.' | b';' | b':' | b'!' | b'?' if after_space => return false,
+            b' '..=b'~' => {}
+            _ => return false,
+        }
+        after_space = byte == b' ';
+    }
+    !after_space && !input.starts_with(' ')
+}
+
 pub fn clean_text(input: &str) -> String {
+    if input.len() <= MAX_FAST_PATH_BYTES && is_clean_ascii_line(input) {
+        return input.to_owned();
+    }
+
     let p = patterns();
     let mut s = strip_invisible(input);
     s = s.replace("\r\n", "\n").replace('\r', "\n");
@@ -137,5 +160,32 @@ mod tests {
     fn keeps_normal_prose_untouched() {
         let s = "The quick brown fox jumps.";
         assert_eq!(clean_text(s), s);
+    }
+
+    #[test]
+    fn preserves_clean_ascii_lines() {
+        for line in ["", "Hello, world!", "**Ready** for step 2?"] {
+            assert!(super::is_clean_ascii_line(line), "{line:?}");
+            assert_eq!(clean_text(line), line);
+        }
+    }
+
+    #[test]
+    fn cleans_markers_after_a_long_plain_prefix() {
+        let prefix = "a".repeat(super::MAX_FAST_PATH_BYTES);
+        assert_eq!(clean_text(&prefix), prefix);
+        assert_eq!(clean_text(&format!("{prefix} @alice ")), prefix);
+    }
+
+    #[test]
+    fn cleans_spacing_and_empty_brackets_without_tokens() {
+        for line in [" a b", "a b ", "a  b", "a () b", "a [ ] b", "a {} b"] {
+            assert_eq!(clean_text(line), "a b", "{line:?}");
+        }
+        for mark in [',', '.', ';', ':', '!', '?'] {
+            assert_eq!(clean_text(&format!("a {mark}")), format!("a{mark}"));
+        }
+        assert_eq!(clean_text("a\tb\t\tc\u{a0}!"), "a\tb c!");
+        assert_eq!(clean_text("one\r\ntwo\rthree"), "one\ntwo\nthree");
     }
 }
