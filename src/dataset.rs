@@ -2,6 +2,7 @@ use crate::build::{Msg, Row};
 use crate::clean::clean_text;
 use crate::config::SourceConfig;
 use serde_json::Value;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 pub struct DatasetLoad {
@@ -79,22 +80,53 @@ fn normalize_row(
     Some(Row { messages: kept })
 }
 
+const CHUNK_SIZE: usize = 64 * 1024;
+
+// A row limit stops parsing, but the entire input must still be readable UTF-8.
+fn validate_tail(mut reader: impl Read) -> io::Result<()> {
+    let mut bytes = Vec::with_capacity(CHUNK_SIZE + 4);
+    loop {
+        let count = reader
+            .by_ref()
+            .take(CHUNK_SIZE as u64)
+            .read_to_end(&mut bytes)?;
+        match std::str::from_utf8(&bytes) {
+            Ok(_) if count == 0 => return Ok(()),
+            Ok(_) => bytes.clear(),
+            Err(err) if count != 0 && err.error_len().is_none() => {
+                // Carry an incomplete code point into the next chunk.
+                bytes.drain(..err.valid_up_to());
+            }
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                ));
+            }
+        }
+    }
+}
+
 pub fn load_dataset_rows(source: &SourceConfig) -> std::io::Result<DatasetLoad> {
     let resolved_path = resolve_path(Path::new(&source.path))?;
-    let text = std::fs::read_to_string(&resolved_path)?;
+    let mut reader = BufReader::with_capacity(CHUNK_SIZE, std::fs::File::open(&resolved_path)?);
+    let mut buffer = String::new();
     let name = source.source_name();
     let mut rows = Vec::new();
     let mut skipped = 0usize;
     let mut index = 0usize;
-    for line in text.lines() {
-        let line = line.trim();
+    loop {
+        if source.max_rows == Some(rows.len()) {
+            validate_tail(reader)?;
+            break;
+        }
+        buffer.clear();
+        if reader.read_line(&mut buffer)? == 0 {
+            break;
+        }
+        let line = buffer.trim();
         if line.is_empty() {
             continue;
-        }
-        if let Some(cap) = source.max_rows {
-            if rows.len() >= cap {
-                break;
-            }
         }
         let value: Value = match serde_json::from_str(line) {
             Ok(v) => v,
@@ -122,6 +154,9 @@ mod tests {
     use super::*;
     use std::fs;
 
+    const ROW: &str =
+        r#"{"messages":[{"role":"user","content":"q"},{"role":"assistant","content":"a"}]}"#;
+
     fn src(path: &str, name: &str, system: Option<&str>, prefix: Option<&str>) -> SourceConfig {
         SourceConfig {
             path: path.to_string(),
@@ -133,6 +168,50 @@ mod tests {
             role: None,
             preserve_code: None, refresh: None,
         }
+    }
+
+    #[test]
+    fn cap_counts_kept_rows_and_preserves_fallback_ids() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("kibble_cap_{}.jsonl", std::process::id()));
+        fs::write(&path, format!(" \r\nbad\n{{}}\n  {ROW} \r\nbad\n{ROW}"))?;
+        let mut source = src(&path.to_string_lossy(), "ds", None, None);
+        source.max_rows = Some(1);
+        let load = load_dataset_rows(&source)?;
+        fs::remove_file(path)?;
+        assert_eq!(load.skipped, 2);
+        assert_eq!(load.rows.len(), 1);
+        assert_eq!(load.rows[0].0, "ds:1");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_after_cap_including_zero() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("kibble_tail_{}.jsonl", std::process::id()));
+        fs::write(&path, [ROW.as_bytes(), b"\n\xff"].concat())?;
+        let mut source = src(&path.to_string_lossy(), "ds", None, None);
+        for cap in [0, 1] {
+            source.max_rows = Some(cap);
+            assert!(matches!(
+                load_dataset_rows(&source),
+                Err(err) if err.kind() == io::ErrorKind::InvalidData
+            ));
+        }
+        fs::remove_file(path)
+    }
+
+    #[test]
+    fn validates_utf8_split_across_tail_chunks() -> io::Result<()> {
+        let mut bytes = vec![b' '; CHUNK_SIZE - 1];
+        bytes.extend_from_slice("🦀".as_bytes());
+        validate_tail(&bytes[..])?;
+        bytes.pop();
+        assert_eq!(
+            validate_tail(&bytes[..])
+                .expect_err("truncated UTF-8")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        Ok(())
     }
 
     #[test]
