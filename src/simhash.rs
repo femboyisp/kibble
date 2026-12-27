@@ -145,15 +145,26 @@ pub fn sim_match_count(base: &[Vec<f32>], query: &[Vec<f32>], threshold: f64) ->
         return 0;
     }
     let planes = make_planes(max_dim(&[base, query]));
+    // Matching tests existence, so only the first of adjacent equal base
+    // vectors needs a bucket entry. Keep indices aligned with the original base.
     let base_sigs: Vec<Option<u64>> = base
         .iter()
-        .map(|v| if v.is_empty() { None } else { Some(signature(v, &planes)) })
+        .enumerate()
+        .map(|(i, v)| {
+            if v.is_empty() || (i > 0 && v == &base[i - 1]) {
+                None
+            } else {
+                Some(signature(v, &planes))
+            }
+        })
         .collect();
     let buckets = band_buckets(&base_sigs);
     let mask = (1u64 << ROWS_PER_BAND) - 1;
 
     let mut count = 0;
-    for q in query {
+    // Equal queries share the search result, but each contributes to the count.
+    for run in query.chunk_by(PartialEq::eq) {
+        let q = &run[0];
         if q.is_empty() {
             continue;
         }
@@ -175,7 +186,7 @@ pub fn sim_match_count(base: &[Vec<f32>], query: &[Vec<f32>], threshold: f64) ->
             }
         }
         if matched {
-            count += 1;
+            count += run.len();
         }
     }
     count
@@ -232,6 +243,33 @@ mod tests {
         let query = vec![v(0.999, 0.001), v(0.2, 0.98), v(-1.0, 0.0)];
         // q0 ~ base0, q1 ~ base1, q2 opposes base0 (cosine -1) -> 2 matches.
         assert_eq!(sim_match_count(&base, &query, 0.9), 2);
+    }
+
+    #[test]
+    fn repeated_labels_keep_every_query_and_original_base_indices() {
+        let base = [vec![1.0], vec![1.0], vec![], vec![0.0, 1.0]];
+        let query = [
+            vec![1.0],
+            vec![1.0],
+            vec![],
+            vec![],
+            vec![-1.0],
+            vec![-1.0],
+            vec![0.0, 1.0],
+            vec![0.0, 1.0],
+            vec![1.0],
+        ];
+        assert_eq!(sim_match_count(&base, &query, 1.0), 5);
+        assert_eq!(sim_match_count(&base, &query, f64::NAN), 0);
+    }
+
+    #[test]
+    fn repeated_zero_and_nonfinite_vectors_preserve_thresholds() {
+        let base = [vec![0.0], vec![-0.0]];
+        assert_eq!(sim_match_count(&base, &base, 0.0), 2);
+        assert_eq!(sim_match_count(&base, &base, 0.1), 0);
+        let invalid = [vec![f32::NAN], vec![f32::NAN], vec![f32::INFINITY]];
+        assert_eq!(sim_match_count(&invalid, &invalid, 0.0), 0);
     }
 
     #[test]
